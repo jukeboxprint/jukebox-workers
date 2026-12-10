@@ -240,3 +240,16 @@ test('envSecrets: a PAT name is a secret name, PATH is not', () => {
   const v = 'ghp_' + 'x'.repeat(20);
   assert.deepEqual(envSecrets({ GH_PAT: v, PAT_DEPLOY: v + 'y', PATH: '/usr/local/bin:/usr/bin', XPATHS: '/a/b/c/d/e' }), [v, v + 'y']);
 });
+// ratelimits (v1.0.13): carried like R2, never inherited by an env; the binding name is `name`.
+test('ratelimits: live carries them; an env without its own has none; an env with its own gets its own', () => {
+  const t = structuredClone(toml); t.ratelimits = [{ name: 'BOX_LIMIT', namespace_id: '1001', simple: { limit: 30, period: 60 } }];
+  assert.ok(wantBindings(t, 'live').includes('ratelimit BOX_LIMIT 1001 30/60'));
+  assert.ok(!wantBindings(t, 'staging').some(b => b.startsWith('ratelimit ')));
+  t.env.staging.ratelimits = [{ name: 'BOX_LIMIT', namespace_id: '1002', simple: { limit: 30, period: 10 } }];
+  assert.deepEqual(wantBindings(t, 'staging').filter(b => b.startsWith('ratelimit ')), ['ratelimit BOX_LIMIT 1002 30/10']);
+  assert.ok(!wantBindings(toml, 'live').some(b => b.startsWith('ratelimit ')));
+  const bad = structuredClone(toml); bad.ratelimits = [{ name: 'BOX_LIMIT', namespace_id: '1001' }];
+  assert.throws(() => wantBindings(bad, 'live'), /\[\[ratelimits\]\] BOX_LIMIT needs .*limit and period/);
+  bad.ratelimits = [{ name: 'BOX_LIMIT', namespace_id: '1001', simple: { limit: 30 } }];
+  assert.throws(() => wantBindings(bad, 'live'), /limit and period/);
+});

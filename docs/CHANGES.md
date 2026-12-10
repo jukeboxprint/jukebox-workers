@@ -1,7 +1,20 @@
 # Changes
 
-## Unreleased
+## v1.0.13 (2026-12-10)
 
+- Rate limiting bindings (`[[ratelimits]]`, for jbx-analytics-jobs' box ingress limit; jukebox-workers#24). Before this, a
+  toml with `[[ratelimits]]` failed `upload_live` / `upload_staging`: the upload form carried a binding wantBindings never
+  expected. `scripts/door/worker.mjs` wantBindings now carries `ratelimit <name> <namespace_id> <limit>/<period>`
+  (new export `rlBinding`), never inherited by an env (wrangler: not inheritable), like R2. `drift.mjs` and `proof.mjs`
+  compare it like the others. New optional pipeline.json key `release_managed.ratelimits`: rate-limit binding names a
+  release adds to a live Worker, noted ("release sets ratelimit ...") instead of refused, as `r2` in v1.0.12, but
+  only while live has no binding of that name: one on live with a different limit, period or namespace is refused,
+  listed or not. A `[[ratelimits]]` without `name`, `namespace_id` or `[ratelimits.simple]` `limit` and `period` is a
+  toml error and refused. The drift field names for a live rate-limit binding (`namespace_id`, `simple`) come from
+  wrangler's upload form; confirm them against one real settings read before the first Worker uses one. A Worker whose toml names no rate limit reads and
+  answers as v1.0.12. The namespace id is the integer chosen in the toml; the pipeline creates nothing.
+  - Tests: worker (live / env without / env with its own), drift (compared, listed noted, unlisted and a changed limit
+    refused, staging), proof (the pinned wrangler's dry-run form, live and staging; staging without its own has none).
 - Follow-ups from review: `envSecrets` also treats a name with `PAT` as a whole word (`GH_PAT`, `PAT_DEPLOY`, never
   `PATH`) as a secret name; the version poll stops at once on HTTP 401/403 (a token problem does not heal in 25 s) and
   logs `version_not_found` with tries 1; new tests for both and for `bootstrap_failed` (a failed `wrangler deploy` under

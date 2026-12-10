@@ -46,8 +46,20 @@ export function wantBindings(toml, env) {
   for (const h of (env === 'live' ? toml.hyperdrive : ((toml.env || {})[env] || {}).hyperdrive) || []) e.push(`hyperdrive ${h.binding} ${h.id}`);
   // Queue producers (v1.0.7): never inherited by an env (wrangler: queues is not inheritable), like Hyperdrive.
   for (const q of queuesFor(toml, env).producers || []) e.push(`queue ${q.binding} ${q.queue}`);
+  // Rate limiting (v1.0.13): never inherited by an env (wrangler: ratelimits is not inheritable), like R2, so an env
+  // without its own has none. The binding name is `name`, not `binding`.
+  // A rate limit without [ratelimits.simple] limit and period is a toml error: refused here, never "undefined/undefined".
+  for (const r of (env === 'live' ? toml.ratelimits : ((toml.env || {})[env] || {}).ratelimits) || []) {
+    const sm = r.simple || {};
+    if (!r.name || r.namespace_id === undefined || !Number.isFinite(sm.limit) || !Number.isFinite(sm.period))
+      throw new Error(`wrangler.toml: [[ratelimits]] ${r.name || '(no name)'} needs name, namespace_id and [ratelimits.simple] limit and period`);
+    e.push(rlBinding(r.name, r.namespace_id, sm));
+  }
   return e.sort();
 }
+// One rate-limit binding in drift's form (v1.0.13): name, namespace id, then limit/period of its simple config. The toml,
+// the upload form and Cloudflare's settings all carry { name, namespace_id, simple: { limit, period } }.
+export const rlBinding = (name, ns, simple) => `ratelimit ${name} ${ns} ${(simple || {}).limit}/${(simple || {}).period}`;
 // One Durable Object binding in drift's form; a script_name naming the Worker itself is the same as none.
 export const doBinding = (name, cls, script, self) => `durable_object_namespace ${name} ${cls}${script && script !== self ? ' @' + script : ''}`;
 // The migration tag a Worker must carry: the last [[migrations]] block (inherited by envs, as wrangler does). '' = none.
