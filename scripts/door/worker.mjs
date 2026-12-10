@@ -300,3 +300,59 @@ export function darkProblems(dark, version, pipe, toml) {
   }
   return bad;
 }
+
+// ---- Unreleased: wrangler's own log on a failed call (rollout.mjs). ----
+// A failed `wrangler versions deploy` printed only "Logs were written to <path>" as its last line, and the log went with
+// the runner (jukebox-inflow Deploy #245). wranglerError picks the line that says what failed; wranglerLogTail reads the
+// end of the newest log in dir; redact takes out every secret value it is given and anything shaped like a token.
+// Each secret is also taken out in the forms a log may carry it: base64, base64url and URL-encoded. Only values of 8+
+// chars are matched by value (a short env value such as 'true' or 'live' would eat ordinary words); a shorter secret is
+// caught only by the key rules below (name=value, Bearer, Cookie).
+const secretForms = v => {
+  const s = String(v); const b64 = Buffer.from(s).toString('base64');
+  return [...new Set([s, b64, b64.replace(/=+$/, ''), Buffer.from(s).toString('base64url'), encodeURIComponent(s)])];
+};
+// Keyword rules need ':' or '=' after the name, so prose survives ("The API token does not have permission",
+// "Secret PUSH_SECRET is missing"); a name ending in token, secret, password, key or credential counts (access_token=,
+// client_secret=, private_key:, access_key_id=).
+const KEYVAL = /\b([\w-]*(?:token|secret|passw(?:or)?d|credentials?|key(?:[_-]?id)?|authorization|x-auth-email))(["']?\s*[:=]\s*["']?)([^\s"',;}]+)/gi;
+export function redact(text, secrets = []) {
+  let t = String(text || '');
+  for (const v of secrets) {
+    if (!v || String(v).length < 8) continue;
+    for (const f of secretForms(v)) if (f.length >= 8) t = t.split(f).join('[redacted]');
+  }
+  return t.replace(/\bbearer\s+[^\s"',}]+/gi, 'Bearer [redacted]').replace(/\bbasic\s+[A-Za-z0-9+/=]{8,}/gi, 'Basic [redacted]')
+    .replace(/\b((?:set-)?cookie)\s*:.*$/gim, '$1: [redacted]')
+    .replace(KEYVAL, '$1$2[redacted]')
+    // Token-shaped runs of 40+ chars; a run that is exactly 40 or 64 hex chars stays, wherever it comes from (a git sha
+    // or a sha256: rollout passes the sha as --tag and --message), so a secret that happens to be pure 40/64 hex and is
+    // not in the env is not caught by this rule. A 32-hex Cloudflare account or zone id is masked only in an
+    // /accounts/<id> or /zones/<id> path (not secret, but not for a summary); other 32-hex values (etags) stay.
+    .replace(/[A-Za-z0-9_-]{40,}/g, m => (/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(m) ? m : '[redacted]'))
+    .replace(/(\/(?:accounts|zones)\/)[0-9a-f]{32}\b/gi, '$1[id]');
+}
+// The secret values in an environment: every variable whose name says token, secret, key, password, credential or auth.
+export const envSecrets = env => Object.entries(env || {})
+  .filter(([k, v]) => /TOKEN|SECRET|KEY|PASSWORD|PASSWD|CREDENTIAL|AUTH|COOKIE/i.test(k) && v && String(v).length >= 8).map(([, v]) => String(v));
+// wrangler prints "✘ [ERROR] <what>" and often the reason on the next line(s) ("Authentication error [code: 10000]"):
+// the [ERROR] line and up to two lines after it, stopping at the log pointer or the bug-report hint.
+export function wranglerError(text) {
+  const lines = String(text || '').split('\n').map(l => l.trim()).filter(Boolean);
+  const stop = l => /^Logs were written to /.test(l) || /^🪵/.test(l) || /^If you think this is a bug/.test(l) || /\[(ERROR|WARNING)\]/.test(l);
+  const i = lines.findIndex(l => /\[ERROR\]/.test(l));
+  if (i >= 0) {
+    const out = [lines[i].replace(/^[^A-Za-z[]*/, '')];
+    for (const l of lines.slice(i + 1, i + 3)) { if (stop(l)) break; out.push(l); }
+    return out.join(' ');
+  }
+  return lines.filter(l => !stop(l)).slice(-1)[0] || lines.slice(-1)[0] || '';
+}
+export function wranglerLogTail(dir, maxLines = 40, maxChars = 4000) {
+  try {
+    const files = fs.readdirSync(dir).filter(f => f.endsWith('.log')).map(f => path.join(dir, f))
+      .sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs);
+    if (!files.length) return '';
+    return fs.readFileSync(files[0], 'utf8').split('\n').slice(-maxLines).join('\n').slice(-maxChars);
+  } catch (e) { return ''; }
+}

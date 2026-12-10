@@ -1,5 +1,25 @@
 # Changes
 
+## Unreleased
+
+- `scripts/door/rollout.mjs`: a failed wrangler call now says why. jukebox-inflow Deploy #245 and jukebox-accounting
+  v54's staging deploys (run 48580375971) showed only "Logs were written to ..." and the log went with the runner.
+  wrangler logs to a temp dir (`WRANGLER_LOG_PATH`), removed on exit, SIGINT and SIGTERM. `deploy_failed`,
+  `rollback_try` and the new `upload_failed` / `bootstrap_failed` lines carry wrangler's `[ERROR]` line and the reason
+  under it as `why` / `error`, and the last 40 lines of the log as `wrangler_log`. Staging and live alike; the live
+  job already copies rollout.ndjson into the step summary. A failed call's error is rebuilt from redacted text, so even
+  an uncaught throw prints nothing raw.
+  - Redacted: every value of 8+ chars of an env var named like a token, secret, key, password, credential, auth or
+    cookie, with its base64, base64url and URL-encoded forms (shorter values are left alone so 'true' or 'live' do not
+    eat words; a short secret is caught only by the next rules); `Bearer` / `Basic` values; `Cookie:` lines;
+    `<name>: value` / `<name>=value` where the name ends in token, secret, password, key, key_id, credential or
+    authorization (prose such as "The API token does not have permission" is kept); and token-shaped runs of 40+ chars.
+  - Kept: a run of exactly 40 or 64 hex chars from any source (git sha, sha256), so a pure-hex secret of that length
+    not in the env is not caught. A 32-hex Cloudflare id is masked as `[id]` only in an `/accounts/<id>` or
+    `/zones/<id>` path; other 32-hex values (etags) are kept.
+  - New helpers in `worker.mjs`: `redact`, `envSecrets`, `wranglerError`, `wranglerLogTail`. Tests: deploy, rollback
+    and upload failures with real-shaped wrangler 4 output and leak checks; redact and wranglerError unit tests.
+
 ## v1.0.12 (2026-11-24)
 
 - R2 bucket bindings (`[[r2_buckets]]`, for jbx-layout's asset store). `scripts/door/worker.mjs` wantBindings carries

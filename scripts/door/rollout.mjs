@@ -35,6 +35,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { parse } from 'smol-toml';
+import { redact, envSecrets, wranglerError, wranglerLogTail } from './worker.mjs';   // Unreleased: wrangler's log on a failure
 import { worker, smokeList, pollHealth, retryRead, refusalSettings, refusalCount, judgeRefusals,
   HELD_EXIT, maxWait, waitProblems, darkProblems } from './worker.mjs';
 
@@ -81,17 +82,44 @@ const api = async (p, init) => {
   if (!r.ok || (j.errors && j.errors.length && !j.data)) throw new Error(`${p}: HTTP ${r.status} ${JSON.stringify(j.errors || '').slice(0, 300)}`);
   return j;
 };
-const OUTFILE = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'door-roll-')), 'out.ndjson');
+const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'door-roll-'));
+const OUTFILE = path.join(TMP, 'out.ndjson');
+const rmTmp = () => { try { fs.rmSync(TMP, { recursive: true, force: true }); } catch (e) {} };
+process.on('exit', rmTmp);
+// A cancelled job (SIGINT, then SIGTERM) exits as it would without these, after removing the temp dir.
+for (const [sig, code] of [['SIGINT', 130], ['SIGTERM', 143]]) process.on(sig, () => { rmTmp(); process.exit(code); });
+// Unreleased: wrangler writes its log here (not ~/.config/.wrangler/logs), so a failed call's log is read before the
+// runner goes. A failed call's error carries why (wrangler's [ERROR] line) and wranglerLog (the log's tail), and its
+// message, stderr and stdout are replaced by redacted copies, so nothing raw is printed even by a throw no one catches.
+// The ndjson lines carry them; the workflow already copies rollout.ndjson into the step summary.
+const LOGDIR = path.join(TMP, 'wrangler-logs');
+fs.mkdirSync(LOGDIR, { recursive: true });
+const SECRETS = envSecrets(process.env);
 const wrangler = (args) => {
   const full = ['--no-install', 'wrangler', ...args, ...(ENV === 'live' ? [] : ['--env', ENV])];
   if (DRY) { log({ dry: 'npx ' + full.join(' ') }); return ''; }
-  const env = Object.assign({}, process.env, { WRANGLER_SEND_METRICS: 'false', WRANGLER_OUTPUT_FILE_PATH: OUTFILE });
+  const env = Object.assign({}, process.env, { WRANGLER_SEND_METRICS: 'false', WRANGLER_OUTPUT_FILE_PATH: OUTFILE, WRANGLER_LOG_PATH: LOGDIR });
   // DOOR_WRANGLER: test hook (tests/door-pipeline/rollout_test.mjs runs a fake wrangler); unset in CI.
-  const out = process.env.DOOR_WRANGLER
-    ? execFileSync(process.execPath, [process.env.DOOR_WRANGLER, ...full.slice(2)], { encoding: 'utf8', env, stdio: ['ignore', 'pipe', 'pipe'] })
-    : execFileSync('npx', full, { cwd: WD, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env });
-  process.stderr.write(out);
-  return out;
+  try {
+    const out = process.env.DOOR_WRANGLER
+      ? execFileSync(process.execPath, [process.env.DOOR_WRANGLER, ...full.slice(2)], { encoding: 'utf8', env, stdio: ['ignore', 'pipe', 'pipe'] })
+      : execFileSync('npx', full, { cwd: WD, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env });
+    process.stderr.write(redact(out, SECRETS));
+    return out;
+  } catch (e) {
+    const err = new Error(`wrangler ${args.slice(0, 2).join(' ')} failed (exit ${e.status}): ${redact(String(e.stderr || e.message || e), SECRETS)}`);
+    err.why = redact(wranglerError(e.stderr || e.message || e), SECRETS).slice(0, 300);
+    err.wranglerLog = redact(wranglerLogTail(LOGDIR), SECRETS);
+    err.status = e.status;
+    throw err;
+  }
+};
+// A wrangler step outside deploy() and back() (bootstrap deploy, versions upload): a failure is one ndjson line, exit 1.
+const wranglerStep = (step, args) => {
+  try { return wrangler(args); } catch (e) {
+    log(Object.assign({ step, why: e.why || String(e.message || e).slice(0, 300) }, e.wranglerLog ? { wrangler_log: e.wranglerLog } : {}));
+    process.exit(1);
+  }
 };
 const current = async () => {
   const d = await api(`/accounts/${ACCT}/workers/scripts/${NAME}/deployments`);
@@ -110,7 +138,7 @@ async function back(to, why) {
       if (isOnly(cur, to)) break;
       throw new Error('deployment after rollback: ' + JSON.stringify(cur));
     } catch (e) {
-      log({ step: 'rollback_try', n: i, error: String(e.message || e).slice(0, 200) });
+      log(Object.assign({ step: 'rollback_try', n: i, error: String(e.why || e.message || e).slice(0, 200) }, e.wranglerLog ? { wrangler_log: e.wranglerLog } : {}));
       if (i === CFG.rollback_retries) {
         let cur = null; try { cur = await current(); } catch (x) {}
         log({ step: 'rollback_failed', to, why, current: cur });
@@ -127,9 +155,9 @@ async function back(to, why) {
 async function deploy(args, oldV, label) {
   try { wrangler(args); }
   catch (e) {
-    const why = `${label} failed: ${String(e.stderr || e.message || e).split('\n').filter(Boolean).slice(-1)[0] || ''}`.slice(0, 200);
+    const why = `${label} failed: ${e.why || String(e.stderr || e.message || e).split('\n').filter(Boolean).slice(-1)[0] || ''}`.slice(0, 300);
     let cur = null; try { cur = await current(); } catch (x) {}
-    if (isOnly(cur, oldV)) { log({ step: 'deploy_failed', why, current: cur }); process.exit(1); }
+    if (isOnly(cur, oldV)) { log(Object.assign({ step: 'deploy_failed', why, current: cur }, e.wranglerLog ? { wrangler_log: e.wranglerLog } : {})); process.exit(1); }
     await back(oldV, why);
   }
 }
@@ -267,7 +295,7 @@ if (BOOTSTRAP) {
     if (tag) die(`live ${NAME} already has migration tag ${JSON.stringify(tag)}: not a placeholder; live is changed only by the gradual rollout`);
     log({ step: 'placeholder', migration_tag: '' });
   }
-  wrangler(['deploy', '--message', msg(MSG), ...(TAG ? ['--tag', TAG.slice(0, 40)] : [])]);
+  wranglerStep('bootstrap_failed', ['deploy', '--message', msg(MSG), ...(TAG ? ['--tag', TAG.slice(0, 40)] : [])]);
   log({ step: 'bootstrapped', release: REL.version, sha256: REL.sha256 });
   if (DRY) process.exit(0);
   await sleep(CFG.health_delay_s * 1000);
@@ -298,7 +326,7 @@ log({ step: 'current', version: oldV });
 if (ENV === 'live' && !DRY) DARK = await darkCheck();
 
 // 2. upload
-wrangler(['versions', 'upload', '--message', msg(MSG), ...(TAG ? ['--tag', TAG.slice(0, 40)] : [])]);
+wranglerStep('upload_failed', ['versions', 'upload', '--message', msg(MSG), ...(TAG ? ['--tag', TAG.slice(0, 40)] : [])]);
 let newV = 'NEW';
 if (!DRY) {
   const lines = fs.readFileSync(OUTFILE, 'utf8').trim().split('\n').map(l => { try { return JSON.parse(l); } catch (e) { return {}; } });

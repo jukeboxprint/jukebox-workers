@@ -1,7 +1,7 @@
 // scripts/door/worker.mjs wantBindings: what a version for each env must carry.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { wantBindings } from '../../scripts/door/worker.mjs';
+import { wantBindings, redact, envSecrets, wranglerError } from '../../scripts/door/worker.mjs';
 
 const toml = {
   name: 'jbx-x', vars: { A: '1' }, hyperdrive: [{ binding: 'MYSQL', id: 'h'.repeat(32) }],
@@ -207,3 +207,33 @@ test('r2_buckets: live carries them; an env without its own has none; an env wit
   assert.deepEqual(wantBindings(t, 'staging').filter(b => b.startsWith('r2_bucket ')), ['r2_bucket ASSETS x-assets-staging']);
   assert.ok(!wantBindings(toml, 'live').some(b => b.startsWith('r2_bucket ')));
 });
+// Unreleased: what rollout.mjs prints from a failed wrangler call.
+test('wranglerError: the [ERROR] line, else the last line that is not "Logs were written to"', () => {
+  assert.equal(wranglerError('x\n✘ [ERROR] A request failed [code: 10021]\n\n🪵  Logs were written to "/a/b.log"\n'), '[ERROR] A request failed [code: 10021]');
+  assert.equal(wranglerError('Uploading...\nsomething broke\nLogs were written to "/a/b.log"'), 'something broke');
+  assert.equal(wranglerError('\n✘ [ERROR] A request to the Cloudflare API (/x) failed.\n\n  Authentication error [code: 10000]\n\nIf you think this is a bug, please open an issue\n'),
+    '[ERROR] A request to the Cloudflare API (/x) failed. Authentication error [code: 10000]');
+  assert.equal(wranglerError(''), '');
+});
+test('redact: env secret values and their encoded forms, key=value / Bearer / Cookie, token-shaped runs', () => {
+  const env = { CLOUDFLARE_API_TOKEN: 'cf-fake-token-0001', PUSH_SECRET: 'sh0rt', HOME: '/root-long-path-value', DB_KEY: 'ab', AUTH_MODE: 'live' };
+  const sec = envSecrets(env);
+  assert.deepEqual(sec, ['cf-fake-token-0001']);
+  const b64 = Buffer.from('cf-fake-token-0001').toString('base64');
+  const out = redact(['a cf-fake-token-0001 b', 'x ' + b64 + ' y', 'u=' + encodeURIComponent('cf-fake-token-0001'),
+    'Authorization: Bearer xyz123abc', 'password=hunter22', 'access_token=at-111', 'client_secret: cs-222', 'private_key="pk-333"',
+    'access_key_id=AKID444', 'Cookie: sid=s555; theme=dark', 'Z'.repeat(45)].join('\n'), sec);
+  for (const x of ['cf-fake-token-0001', b64, 'xyz123abc', 'hunter22', 'at-111', 'cs-222', 'pk-333', 'AKID444', 's555', 'Z'.repeat(45)])
+    assert.ok(!out.includes(x), 'leaked ' + x + '\n' + out);
+});
+test('redact: prose, git shas and sha256s survive; a 32-hex id is masked', () => {
+  const sha = '0123456789abcdef0123456789abcdef01234567', h = 'a'.repeat(64);
+  const t = ['The API token does not have permission', 'Secret PUSH_SECRET is missing', 'Authorization header is invalid',
+    `--tag ${sha}`, `sha256 ${h}`, 'version ' + ['4f1c2d3e', 'aaaa', 'bbbb', 'cccc', '0123456789ab'].join('-')].join('\n');
+  assert.equal(redact(t, []), t);
+  assert.equal(redact(`/accounts/${'0123456789abcdef'.repeat(2)}/workers`, []), '/accounts/[id]/workers');
+  const etag = 'etag "' + 'ab'.repeat(16) + '"';
+  assert.equal(redact(etag, []), etag, 'a 32-hex value outside /accounts/ or /zones/ stays');
+  assert.equal(redact('live mode is live; auth true', envSecrets({ AUTH_MODE: 'live', SOME_KEY: 'true' })), 'live mode is live; auth true', 'short env values never eat words');
+});
+
