@@ -78,6 +78,12 @@ const api = http.createServer((req, res) => {
       if (v === undefined) { res.statusCode = 404; return res.end(JSON.stringify({ success: false, errors: [{ code: 10009, message: 'get: key not found' }] })); }
       res.setHeader('content-type', 'application/octet-stream'); return res.end(v);
     }
+    // GET the new version (version_visible): st.versionMiss N answers the first N reads 404 with Cloudflare's code 100146.
+    if (req.url === '/accounts/acct/workers/scripts/jbx-x/versions/' + NEW) {
+      st.versionReads = (st.versionReads || 0) + 1; fs.writeFileSync(STATE, JSON.stringify(st));
+      if (st.versionReads <= (st.versionMiss || 0)) { res.statusCode = 404; return res.end(JSON.stringify({ success: false, errors: [{ code: 100146, message: 'The requested Worker version could not be found' }] })); }
+      return res.end(JSON.stringify({ success: true, result: { id: NEW } }));
+    }
     if (req.url === '/accounts/acct/workers/scripts/jbx-x/deployments') return res.end(JSON.stringify({ success: true, result: { deployments: [{ versions: st.dep }] } }));
     if (req.url === '/graphql') {
       const { query, variables } = JSON.parse(body);
@@ -262,5 +268,24 @@ test('wrangler fails at upload: upload_failed with why and the log tail, redacte
   assert.equal(r.code, 1); assert.equal(r.last.step, 'upload_failed');
   assert.match(r.last.why, /Authentication error/); assert.match(r.last.wrangler_log, /code 10021/);
   noLeak(r, r.err);
+  assert.deepEqual(r.state.dep, [{ version_id: OLD, percentage: 100 }]);
+});
+
+// Unreleased: the new version must be readable before any versions deploy (Cloudflare 100146, 10 Dec 2026).
+test('version not yet visible: two 404s (100146), then seen on the third read; the deploy goes on', async () => {
+  const r = await run(ENOUGH, {}, undefined, { versionMiss: 2 });
+  assert.equal(r.code, 0, JSON.stringify(r.last)); assert.equal(r.last.step, 'done');
+  const v = r.lines.find(l => l.step === 'version_visible');
+  assert.equal(v.version, NEW); assert.equal(v.tries, 3);
+  const steps = r.lines.map(l => l.step);
+  assert.ok(steps.indexOf('uploaded') < steps.indexOf('version_visible') && steps.indexOf('version_visible') < steps.findIndex(x => /^deploy/.test(x || '')), steps.join(','));
+  assert.equal(r.state.versionReads, 3);
+});
+test('version never visible: version_not_found after 6 reads, exit 1, nothing deployed', async () => {
+  const r = await run(ENOUGH, {}, undefined, { versionMiss: 99 });
+  assert.equal(r.code, 1, JSON.stringify(r.last)); assert.equal(r.last.step, 'version_not_found');
+  assert.equal(r.last.version, NEW); assert.equal(r.last.tries, 6); assert.match(r.last.why, /HTTP 404.*100146/);
+  assert.equal(r.state.versionReads, 6);
+  assert.ok(!r.lines.some(l => /^(deploy|roll)/.test(l.step || '')), JSON.stringify(r.lines.map(l => l.step)));
   assert.deepEqual(r.state.dep, [{ version_id: OLD, percentage: 100 }]);
 });

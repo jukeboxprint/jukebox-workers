@@ -26,6 +26,8 @@
 //      (refusals_unreadable) and skipped for that watch: it never rolls back.
 //   4. 100%: new@100%, then the health paths must answer as pipeline.json says, polled for up to health_wait_s (default
 //      90, every health_poll_s, default 5) while the new version reaches every edge (else back to old@100%).
+// After the upload (Unreleased), the new version must answer GET .../versions/<id> (version_visible_tries, default 6,
+// version_visible_s apart, default 5) before any deploy, else version_not_found and exit 1.
 // A deploy command that fails is checked against the real deployment: anything but old@100% is put back. A rollback
 // is retried rollback_retries times; if it still fails the run prints rollback_failed and exits 3 (a person must look).
 // --restore <id>: the workflow's failure/cancel step; puts <id> back at 100% unless it already is.
@@ -335,6 +337,23 @@ if (!DRY) {
   newV = up.version_id;
 }
 log({ step: 'uploaded', version: newV, release: REL.version, sha256: REL.sha256 });
+
+// Unreleased: wait until the API serves the new version before any versions deploy. Cloudflare answered
+// "The requested Worker version could not be found [code: 100146]" to `versions deploy` 1.6-3.9 s after a good upload
+// (jukebox-copilot knowledge deploys #21/#22, jukebox-accounting run 156 and v54, 10 Dec 2026). Read-only: GET the
+// version, up to version_visible_tries times (default 6), version_visible_s apart (default 5). Never seen: exit 1,
+// nothing deployed (the uploaded version stays at 0%).
+if (!DRY) {
+  const tries = CFG.version_visible_tries ?? 6, gap = CFG.version_visible_s ?? 5;
+  let seen = 0, last = '';
+  for (let i = 1; i <= tries; i++) {
+    try { await api(`/accounts/${ACCT}/workers/scripts/${NAME}/versions/${newV}`); seen = i; break; }
+    catch (e) { last = redact(String(e.message || e), SECRETS).slice(0, 200); }
+    if (i < tries) await sleep(gap * 1000);
+  }
+  if (!seen) { log({ step: 'version_not_found', version: newV, tries, why: last }); process.exit(1); }
+  log({ step: 'version_visible', version: newV, tries: seen });
+}
 
 // 3. steps
 for (const p of STEPS) {

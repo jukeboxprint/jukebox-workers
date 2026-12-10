@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- `scripts/door/rollout.mjs`: after `versions upload`, wait until the API serves the new version before any
+  `versions deploy`. On 10 Dec 2026 Cloudflare answered "The requested Worker version could not be found
+  [code: 100146]" 1.6-3.9 s after a good upload, intermittently and on every Worker (jukebox-copilot knowledge deploys
+  #21/#22, jukebox-accounting run 156 and v54); the same code deployed on a re-run. Read-only: GET
+  `/workers/scripts/<name>/versions/<id>` up to `version_visible_tries` times (default 6), `version_visible_s` apart
+  (default 5), then `version_visible` (with tries) and the steps as before; never seen: `version_not_found` with the
+  last error (redacted), exit 1, nothing deployed (the uploaded version stays at 0%). Both keys optional in
+  pipeline.json `rollout`. Tests: two 404s then seen; never seen.
 - `scripts/door/rollout.mjs`: a failed wrangler call now says why. jukebox-inflow Deploy #245 and jukebox-accounting
   v54's staging deploys (run 48580375971) showed only "Logs were written to ..." and the log went with the runner.
   wrangler logs to a temp dir (`WRANGLER_LOG_PATH`), removed on exit, SIGINT and SIGTERM. `deploy_failed`,
