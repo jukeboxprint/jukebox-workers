@@ -48,7 +48,13 @@ export function wantBindings(toml, env) {
   for (const q of queuesFor(toml, env).producers || []) e.push(`queue ${q.binding} ${q.queue}`);
   // Rate limiting (v1.0.13): never inherited by an env (wrangler: ratelimits is not inheritable), like R2, so an env
   // without its own has none. The binding name is `name`, not `binding`.
-  for (const r of (env === 'live' ? toml.ratelimits : ((toml.env || {})[env] || {}).ratelimits) || []) e.push(rlBinding(r.name, r.namespace_id, r.simple));
+  // A rate limit without [ratelimits.simple] limit and period is a toml error: refused here, never "undefined/undefined".
+  for (const r of (env === 'live' ? toml.ratelimits : ((toml.env || {})[env] || {}).ratelimits) || []) {
+    const sm = r.simple || {};
+    if (!r.name || r.namespace_id === undefined || !Number.isFinite(sm.limit) || !Number.isFinite(sm.period))
+      throw new Error(`wrangler.toml: [[ratelimits]] ${r.name || '(no name)'} needs name, namespace_id and [ratelimits.simple] limit and period`);
+    e.push(rlBinding(r.name, r.namespace_id, sm));
+  }
   return e.sort();
 }
 // One rate-limit binding in drift's form (v1.0.13): name, namespace id, then limit/period of its simple config. The toml,

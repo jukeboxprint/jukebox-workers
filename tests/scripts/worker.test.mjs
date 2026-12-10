@@ -215,4 +215,8 @@ test('ratelimits: live carries them; an env without its own has none; an env wit
   t.env.staging.ratelimits = [{ name: 'BOX_LIMIT', namespace_id: '1002', simple: { limit: 30, period: 10 } }];
   assert.deepEqual(wantBindings(t, 'staging').filter(b => b.startsWith('ratelimit ')), ['ratelimit BOX_LIMIT 1002 30/10']);
   assert.ok(!wantBindings(toml, 'live').some(b => b.startsWith('ratelimit ')));
+  const bad = structuredClone(toml); bad.ratelimits = [{ name: 'BOX_LIMIT', namespace_id: '1001' }];
+  assert.throws(() => wantBindings(bad, 'live'), /\[\[ratelimits\]\] BOX_LIMIT needs .*limit and period/);
+  bad.ratelimits = [{ name: 'BOX_LIMIT', namespace_id: '1001', simple: { limit: 30 } }];
+  assert.throws(() => wantBindings(bad, 'live'), /limit and period/);
 });
