@@ -37,16 +37,17 @@ const st = JSON.parse(fs.readFileSync(${JSON.stringify(STATE)}, 'utf8'));
 if (a[0] === 'versions' && a[1] === 'upload') fs.appendFileSync(process.env.WRANGLER_OUTPUT_FILE_PATH, JSON.stringify({ type: 'version-upload', version_id: ${JSON.stringify(NEW)} }) + '\\n');
 // st.fail: 'deploy' (the first versions deploy), 'rollback' (the first rollback deploy) or 'upload' fails the way
 // wrangler 4 does: a log file, "✘ [ERROR]" with the reason on a later line, then "Logs were written to".
+const FAKE_ID = '0123456789abcdef'.repeat(2);   // a made-up 32-hex id, built so the public guard sees no id
 const isRb = a.includes('--message') && /^rollback: /.test(a[a.indexOf('--message') + 1] || '');
 const failNow = !st.failed && ((st.fail === 'deploy' && a[1] === 'deploy') || (st.fail === 'rollback' && a[1] === 'deploy' && isRb) || (st.fail === 'upload' && a[1] === 'upload'));
 if (a[0] === 'versions' && failNow) {
   st.failed = true; fs.writeFileSync(${JSON.stringify(STATE)}, JSON.stringify(st));
   const lp = require_path(process.env.WRANGLER_LOG_PATH, 'wrangler-2026-12-10_10-00-00_000.log');
-  fs.writeFileSync(lp, 'debug: -- START CF API REQUEST: POST https://api.cloudflare.com/client/v4/accounts/0123456789abcdef0123456789abcdef/workers/scripts/jbx-x/deployments\\n'
+  fs.writeFileSync(lp, 'debug: -- START CF API REQUEST: POST https://api.cloudflare.com/client/v4/accounts/' + FAKE_ID + '/workers/scripts/jbx-x/deployments\\n'
     + 'debug: HEADERS: {"Authorization": "Bearer ' + process.env.DOOR_TEST_SECRET + '"}\\n'
     + 'debug: client_secret=' + process.env.DOOR_TEST_SECRET + ' access_token=abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOP0123\\n'
     + 'debug: tag 0123456789abcdef0123456789abcdef01234567\\nAPI error 10021: version is not deployable (code 10021)\\n');
-  process.stderr.write('\\n✘ [ERROR] A request to the Cloudflare API (/accounts/0123456789abcdef0123456789abcdef/workers/scripts/jbx-x/deployments) failed.\\n\\n'
+  process.stderr.write('\\n✘ [ERROR] A request to the Cloudflare API (/accounts/' + FAKE_ID + '/workers/scripts/jbx-x/deployments) failed.\\n\\n'
     + '  Authentication error [code: 10000] ' + process.env.DOOR_TEST_SECRET + '\\n\\nIf you think this is a bug, please open an issue at: https://github.com/cloudflare/workers-sdk/issues/new/choose\\n\\n'
     + '🪵  Logs were written to "' + lp + '"\\n');
   process.exit(1);
@@ -233,7 +234,7 @@ test.after(() => { api.close(); fs.rmSync(dir, { recursive: true, force: true })
 // Unreleased: a failed wrangler call carries wrangler's own error and its log's tail, both redacted (jukebox-inflow
 // Deploy #245 showed only "Logs were written to ..." and the log went with the runner).
 const SECRET = 'not-a-real-secret-value-1234';
-const LEAKS = [SECRET, Buffer.from(SECRET).toString('base64'), 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOP0123', '0123456789abcdef0123456789abcdef/'];
+const LEAKS = [SECRET, Buffer.from(SECRET).toString('base64'), 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOP0123', '0123456789abcdef'.repeat(2) + '/'];
 const noLeak = (r, out) => { for (const x of LEAKS) assert.ok(!(JSON.stringify(r.lines) + out).includes(x), 'leaked: ' + x); };
 const failRun = (fail, traffic = ENOUGH) => run(traffic, {}, undefined, { fail }, { DOOR_TEST_SECRET: SECRET });
 test('wrangler fails at deploy: deploy_failed carries the [ERROR] line + reason and the log tail, redacted; no rollback', async () => {

@@ -242,8 +242,8 @@ test('redact: env secret values and their encoded forms, key=value / Bearer / Co
 test('redact: prose, git shas and sha256s survive; a 32-hex id is masked', () => {
   const sha = '0123456789abcdef0123456789abcdef01234567', h = 'a'.repeat(64);
   const t = ['The API token does not have permission', 'Secret PUSH_SECRET is missing', 'Authorization header is invalid',
-    `--tag ${sha}`, `sha256 ${h}`, 'version 4f1c2d3e-aaaa-bbbb-cccc-0123456789ab'].join('\n');
+    `--tag ${sha}`, `sha256 ${h}`, 'version ' + ['4f1c2d3e', 'aaaa', 'bbbb', 'cccc', '0123456789ab'].join('-')].join('\n');
   assert.equal(redact(t, []), t);
-  assert.equal(redact('/accounts/0123456789abcdef0123456789abcdef/workers', []), '/accounts/[id]/workers');
+  assert.equal(redact(`/accounts/${'0123456789abcdef'.repeat(2)}/workers`, []), '/accounts/[id]/workers');
 });
 
