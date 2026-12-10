@@ -35,13 +35,20 @@ const require_path = (d, f) => path.join(d, f);
 const a = process.argv.slice(2);
 const st = JSON.parse(fs.readFileSync(${JSON.stringify(STATE)}, 'utf8'));
 if (a[0] === 'versions' && a[1] === 'upload') fs.appendFileSync(process.env.WRANGLER_OUTPUT_FILE_PATH, JSON.stringify({ type: 'version-upload', version_id: ${JSON.stringify(NEW)} }) + '\\n');
-// st.failDeploy: the first versions deploy fails the way wrangler does (log file, [ERROR] line, "Logs were written to").
-if (a[0] === 'versions' && a[1] === 'deploy' && st.failDeploy && !st.failed) {
+// st.fail: 'deploy' (the first versions deploy), 'rollback' (the first rollback deploy) or 'upload' fails the way
+// wrangler 4 does: a log file, "✘ [ERROR]" with the reason on a later line, then "Logs were written to".
+const isRb = a.includes('--message') && /^rollback: /.test(a[a.indexOf('--message') + 1] || '');
+const failNow = !st.failed && ((st.fail === 'deploy' && a[1] === 'deploy') || (st.fail === 'rollback' && a[1] === 'deploy' && isRb) || (st.fail === 'upload' && a[1] === 'upload'));
+if (a[0] === 'versions' && failNow) {
   st.failed = true; fs.writeFileSync(${JSON.stringify(STATE)}, JSON.stringify(st));
   const lp = require_path(process.env.WRANGLER_LOG_PATH, 'wrangler-2026-12-10_10-00-00_000.log');
-  fs.writeFileSync(lp, 'debug: GET /accounts/acct/workers/scripts/jbx-x\\nAuthorization: Bearer ' + process.env.DOOR_TEST_SECRET + '\\n'
-    + 'token=abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOP0123\\nAPI error 10021: version is not deployable (code 10021)\\n');
-  process.stderr.write('✘ [ERROR] A request to the Cloudflare API failed. ' + process.env.DOOR_TEST_SECRET + ' [code: 10021]\\n🪵  Logs were written to "' + lp + '"\\n');
+  fs.writeFileSync(lp, 'debug: -- START CF API REQUEST: POST https://api.cloudflare.com/client/v4/accounts/0123456789abcdef0123456789abcdef/workers/scripts/jbx-x/deployments\\n'
+    + 'debug: HEADERS: {"Authorization": "Bearer ' + process.env.DOOR_TEST_SECRET + '"}\\n'
+    + 'debug: client_secret=' + process.env.DOOR_TEST_SECRET + ' access_token=abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOP0123\\n'
+    + 'debug: tag 0123456789abcdef0123456789abcdef01234567\\nAPI error 10021: version is not deployable (code 10021)\\n');
+  process.stderr.write('\\n✘ [ERROR] A request to the Cloudflare API (/accounts/0123456789abcdef0123456789abcdef/workers/scripts/jbx-x/deployments) failed.\\n\\n'
+    + '  Authentication error [code: 10000] ' + process.env.DOOR_TEST_SECRET + '\\n\\nIf you think this is a bug, please open an issue at: https://github.com/cloudflare/workers-sdk/issues/new/choose\\n\\n'
+    + '🪵  Logs were written to "' + lp + '"\\n');
   process.exit(1);
 }
 if (a[0] === 'versions' && a[1] === 'deploy') st.dep = a.filter(x => /@\\d+%$/.test(x)).map(x => { const [v, p] = x.split('@'); return { version_id: v, percentage: Number(p.slice(0, -1)) }; });
@@ -104,10 +111,10 @@ const run = (traffic, extra, refMode, more, envx) => new Promise(resolve => {
   const base = `http://127.0.0.1:${api.address().port}`;
   const p = spawn(process.execPath, [SCRIPT, '--worker', 'x', '--env', 'live'], { env: Object.assign({}, process.env, {
     JBX_REPO_ROOT: root, CLOUDFLARE_API_TOKEN: 't', CF_API_BASE: base, DOOR_HOST: base, DOOR_WRANGLER: FW, DOOR_TIME_SCALE: '0.001' }, envx || {}) });
-  let out = ''; p.stdout.on('data', d => out += d);
+  let out = '', err = ''; p.stdout.on('data', d => out += d); p.stderr.on('data', d => err += d);
   p.on('close', code => {
     const lines = out.trim().split('\n').filter(Boolean).map(l => JSON.parse(l));
-    resolve({ code, lines, last: lines[lines.length - 1] || {}, watches: lines.filter(l => l.step === 'watch'), state: JSON.parse(fs.readFileSync(STATE, 'utf8')) });
+    resolve({ code, err, lines, last: lines[lines.length - 1] || {}, watches: lines.filter(l => l.step === 'watch'), state: JSON.parse(fs.readFileSync(STATE, 'utf8')) });
   });
 });
 
@@ -225,17 +232,34 @@ test.after(() => { api.close(); fs.rmSync(dir, { recursive: true, force: true })
 
 // Unreleased: a failed wrangler call carries wrangler's own error and its log's tail, both redacted (jukebox-inflow
 // Deploy #245 showed only "Logs were written to ..." and the log went with the runner).
-test('wrangler fails at deploy: deploy_failed carries the [ERROR] line and the log tail, secrets redacted', async () => {
-  const SECRET = 'not-a-real-secret-value-1234';
-  const sum = path.join(dir, 'summary.md'); fs.writeFileSync(sum, '');
-  const r = await run(ENOUGH, {}, undefined, { failDeploy: true }, { DOOR_TEST_SECRET: SECRET, GITHUB_STEP_SUMMARY: sum });
+const SECRET = 'not-a-real-secret-value-1234';
+const LEAKS = [SECRET, Buffer.from(SECRET).toString('base64'), 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOP0123', '0123456789abcdef0123456789abcdef/'];
+const noLeak = (r, out) => { for (const x of LEAKS) assert.ok(!(JSON.stringify(r.lines) + out).includes(x), 'leaked: ' + x); };
+const failRun = (fail, traffic = ENOUGH) => run(traffic, {}, undefined, { fail }, { DOOR_TEST_SECRET: SECRET });
+test('wrangler fails at deploy: deploy_failed carries the [ERROR] line + reason and the log tail, redacted; no rollback', async () => {
+  const r = await failRun('deploy');
   assert.equal(r.code, 1); assert.equal(r.last.step, 'deploy_failed');
-  assert.match(r.last.why, /\[ERROR\] A request to the Cloudflare API failed\. \[redacted\] \[code: 10021\]/);
-  assert.ok(!/Logs were written/.test(r.last.why));
+  assert.match(r.last.why, /\[ERROR\] A request to the Cloudflare API \(\/accounts\/\[id\]\/workers\/scripts\/jbx-x\/deployments\) failed\. Authentication error \[code: 10000\] \[redacted\]/);
+  assert.ok(!/Logs were written|If you think/.test(r.last.why));
   assert.match(r.last.wrangler_log, /version is not deployable \(code 10021\)/);
-  const all = JSON.stringify(r.lines) + fs.readFileSync(sum, 'utf8');
-  assert.ok(!all.includes(SECRET), 'the secret leaked');
-  assert.ok(!all.includes('abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOP0123'), 'a token-shaped value leaked');
-  assert.match(fs.readFileSync(sum, 'utf8'), /versions deploy failed: log tail \(redacted\)[\s\S]*code 10021/);
+  assert.match(r.last.wrangler_log, /tag 0123456789abcdef0123456789abcdef01234567/, 'a git sha stays');
+  noLeak(r, r.err);
+  assert.ok(!r.lines.some(l => /^roll/.test(l.step || '')), JSON.stringify(r.lines.map(l => l.step)));
+  assert.deepEqual(r.state.dep, [{ version_id: OLD, percentage: 100 }]);
+});
+test('wrangler fails at a rollback: rollback_try carries why and the log tail, redacted; the retry rolls back', async () => {
+  const r = await failRun('rollback', { [OLD]: { requests: 9000, ref: { 302: 90 } }, [NEW]: { requests: 1000, ref: { 302: 150, 403: 100 } } });
+  assert.equal(r.code, 1); assert.equal(r.last.step, 'rolled_back');
+  const t = r.lines.filter(l => l.step === 'rollback_try');
+  assert.equal(t.length, 1); assert.match(t[0].error, /Authentication error \[code: 10000\]/);
+  assert.match(t[0].wrangler_log, /code 10021/);
+  noLeak(r, r.err);
+  assert.deepEqual(r.state.dep, [{ version_id: OLD, percentage: 100 }]);
+});
+test('wrangler fails at upload: upload_failed with why and the log tail, redacted; nothing deployed', async () => {
+  const r = await failRun('upload');
+  assert.equal(r.code, 1); assert.equal(r.last.step, 'upload_failed');
+  assert.match(r.last.why, /Authentication error/); assert.match(r.last.wrangler_log, /code 10021/);
+  noLeak(r, r.err);
   assert.deepEqual(r.state.dep, [{ version_id: OLD, percentage: 100 }]);
 });

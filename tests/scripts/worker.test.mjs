@@ -219,18 +219,31 @@ test('ratelimits: live carries them; an env without its own has none; an env wit
   assert.throws(() => wantBindings(bad, 'live'), /\[\[ratelimits\]\] BOX_LIMIT needs .*limit and period/);
   bad.ratelimits = [{ name: 'BOX_LIMIT', namespace_id: '1001', simple: { limit: 30 } }];
   assert.throws(() => wantBindings(bad, 'live'), /limit and period/);
-
+});
 // Unreleased: what rollout.mjs prints from a failed wrangler call.
 test('wranglerError: the [ERROR] line, else the last line that is not "Logs were written to"', () => {
   assert.equal(wranglerError('x\n✘ [ERROR] A request failed [code: 10021]\n\n🪵  Logs were written to "/a/b.log"\n'), '[ERROR] A request failed [code: 10021]');
   assert.equal(wranglerError('Uploading...\nsomething broke\nLogs were written to "/a/b.log"'), 'something broke');
+  assert.equal(wranglerError('\n✘ [ERROR] A request to the Cloudflare API (/x) failed.\n\n  Authentication error [code: 10000]\n\nIf you think this is a bug, please open an issue\n'),
+    '[ERROR] A request to the Cloudflare API (/x) failed. Authentication error [code: 10000]');
   assert.equal(wranglerError(''), '');
 });
-test('redact: env secret values, key=value / Bearer tokens and token-shaped strings', () => {
-  const env = { CLOUDFLARE_API_TOKEN: 'cf-fake-token-0001', PUSH_SECRET: 'short', HOME: '/root-long-path-value' };
+test('redact: env secret values and their encoded forms, key=value / Bearer / Cookie, token-shaped runs', () => {
+  const env = { CLOUDFLARE_API_TOKEN: 'cf-fake-token-0001', PUSH_SECRET: 'sh0rt', HOME: '/root-long-path-value', DB_KEY: 'ab' };
   const sec = envSecrets(env);
-  assert.deepEqual(sec, ['cf-fake-token-0001']);
-  const out = redact('a cf-fake-token-0001 b\nAuthorization: Bearer xyz123abc\npassword=hunter22\n' + 'Z'.repeat(45) + '\nversion 1a2b', sec);
-  assert.ok(!out.includes('cf-fake-token-0001') && !out.includes('xyz123abc') && !out.includes('hunter22') && !out.includes('Z'.repeat(45)));
-  assert.match(out, /version 1a2b/);
+  assert.deepEqual(sec, ['cf-fake-token-0001', 'sh0rt']);
+  const b64 = Buffer.from('cf-fake-token-0001').toString('base64');
+  const out = redact(['a cf-fake-token-0001 b', 'x ' + b64 + ' y', 'u=' + encodeURIComponent('cf-fake-token-0001'), 'push sh0rt here',
+    'Authorization: Bearer xyz123abc', 'password=hunter22', 'access_token=at-111', 'client_secret: cs-222', 'private_key="pk-333"',
+    'access_key_id=AKID444', 'Cookie: sid=s555; theme=dark', 'Z'.repeat(45)].join('\n'), sec);
+  for (const x of ['cf-fake-token-0001', b64, 'sh0rt', 'xyz123abc', 'hunter22', 'at-111', 'cs-222', 'pk-333', 'AKID444', 's555', 'Z'.repeat(45)])
+    assert.ok(!out.includes(x), 'leaked ' + x + '\n' + out);
 });
+test('redact: prose, git shas and sha256s survive; a 32-hex id is masked', () => {
+  const sha = '0123456789abcdef0123456789abcdef01234567', h = 'a'.repeat(64);
+  const t = ['The API token does not have permission', 'Secret PUSH_SECRET is missing', 'Authorization header is invalid',
+    `--tag ${sha}`, `sha256 ${h}`, 'version 4f1c2d3e-aaaa-bbbb-cccc-0123456789ab'].join('\n');
+  assert.equal(redact(t, []), t);
+  assert.equal(redact('/accounts/0123456789abcdef0123456789abcdef/workers', []), '/accounts/[id]/workers');
+});
+

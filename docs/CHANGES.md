@@ -2,12 +2,18 @@
 
 ## Unreleased
 
-- `scripts/door/rollout.mjs`: a failed wrangler call now says why. wrangler writes its log to a temp dir
-  (`WRANGLER_LOG_PATH`) instead of `~/.config/.wrangler/logs`; `deploy_failed` and `rollback_try` carry wrangler's
-  `[ERROR]` line as `why` (not "Logs were written to ...") and the log's last 40 lines as `wrangler_log`, and the tail is
-  added to the job's step summary. Both are redacted: every value of an env var named like a token, secret, key,
-  password or credential, `key=value` / `Bearer` tokens and anything token-shaped (40+ chars). New helpers in
-  `worker.mjs`: `redact`, `envSecrets`, `wranglerError`, `wranglerLogTail`. Prompted by jukebox-inflow Deploy #245.
+- `scripts/door/rollout.mjs`: a failed wrangler call now says why (jukebox-inflow Deploy #245 showed only "Logs were
+  written to ..." and the log went with the runner). wrangler logs to a temp dir (`WRANGLER_LOG_PATH`, removed on exit).
+  `deploy_failed`, `rollback_try` and the new `upload_failed` / `bootstrap_failed` lines carry wrangler's `[ERROR]` line
+  and the reason under it as `why` / `error`, and the log's last 40 lines as `wrangler_log`; the workflow already copies
+  rollout.ndjson into the step summary. A failed call's message, stderr and stdout are replaced by redacted copies, so
+  even an uncaught throw prints nothing raw. Redacted: every value of an env var named like a token, secret, key,
+  password, credential, auth or cookie (4+ chars; 4-7 only as a whole word), with its base64, base64url and
+  URL-encoded forms; `Bearer` / `Basic` values; `Cookie:` lines; `<name>: value` / `<name>=value` where the name ends in
+  token, secret, password, key, key_id, credential or authorization (prose such as "The API token does not have
+  permission" is kept); token-shaped runs of 40+ chars except a 40- or 64-char hex git sha / sha256; and a 32-char hex
+  Cloudflare id is masked as `[id]`. New helpers in `worker.mjs`: `redact`, `envSecrets`, `wranglerError`,
+  `wranglerLogTail`.
 
 ## v1.0.13 (2026-12-10)
 

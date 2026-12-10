@@ -317,20 +317,50 @@ export function darkProblems(dark, version, pipe, toml) {
 // A failed `wrangler versions deploy` printed only "Logs were written to <path>" as its last line, and the log went with
 // the runner (jukebox-inflow Deploy #245). wranglerError picks the line that says what failed; wranglerLogTail reads the
 // end of the newest log in dir; redact takes out every secret value it is given and anything shaped like a token.
+// Each secret is also taken out in the forms a log may carry it: base64, base64url and URL-encoded. A value of 8+ chars
+// goes wherever it appears; one of 4-7 chars only as a whole word (a shorter one could match ordinary text); under 4 is
+// not matched by value, only by the key rules below.
+const secretForms = v => {
+  const s = String(v); const b64 = Buffer.from(s).toString('base64');
+  return [...new Set([s, b64, b64.replace(/=+$/, ''), Buffer.from(s).toString('base64url'), encodeURIComponent(s)])];
+};
+const reEsc = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+// Keyword rules need ':' or '=' after the name, so prose survives ("The API token does not have permission",
+// "Secret PUSH_SECRET is missing"); a name ending in token, secret, password, key or credential counts (access_token=,
+// client_secret=, private_key:, access_key_id=).
+const KEYVAL = /\b([\w-]*(?:token|secret|passw(?:or)?d|credentials?|key(?:[_-]?id)?|authorization|x-auth-email))(["']?\s*[:=]\s*["']?)([^\s"',;}]+)/gi;
 export function redact(text, secrets = []) {
   let t = String(text || '');
-  for (const v of secrets) if (v && String(v).length >= 8) t = t.split(String(v)).join('[redacted]');
+  for (const v of secrets) {
+    if (!v || String(v).length < 4) continue;
+    for (const f of secretForms(v)) {
+      if (f.length >= 8) t = t.split(f).join('[redacted]');
+      else if (f.length >= 4) t = t.replace(new RegExp(`(^|[^A-Za-z0-9_-])${reEsc(f)}(?![A-Za-z0-9_-])`, 'g'), '$1[redacted]');
+    }
+  }
   return t.replace(/\bbearer\s+[^\s"',}]+/gi, 'Bearer [redacted]').replace(/\bbasic\s+[A-Za-z0-9+/=]{8,}/gi, 'Basic [redacted]')
-    .replace(/\b(authorization|bearer|x-auth-key|x-auth-email|api[_-]?token|api[_-]?key|token|secret|password)(["']?\s*[:=]\s*["']?|\s+)([^\s"',}]+)/gi, '$1$2[redacted]')
-    .replace(/[A-Za-z0-9_-]{40,}/g, '[redacted]');
+    .replace(/\b((?:set-)?cookie)\s*:.*$/gim, '$1: [redacted]')
+    .replace(KEYVAL, '$1$2[redacted]')
+    // Token-shaped runs; a 40- or 64-char hex run is a git sha or a sha256 (rollout passes the sha as --tag and --message)
+    // and stays. A 32-char hex run is a Cloudflare account / zone id: masked, not secret but not for a public summary.
+    .replace(/[A-Za-z0-9_-]{40,}/g, m => (/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(m) ? m : '[redacted]'))
+    .replace(/\b[0-9a-f]{32}\b/gi, '[id]');
 }
-// The secret values in an environment: every variable whose name says token, secret, key or password.
-export const envSecrets = env => Object.entries(env || {}).filter(([k, v]) => /TOKEN|SECRET|KEY|PASSWORD|CREDENTIAL/i.test(k) && v && String(v).length >= 8).map(([, v]) => String(v));
+// The secret values in an environment: every variable whose name says token, secret, key, password, credential or auth.
+export const envSecrets = env => Object.entries(env || {})
+  .filter(([k, v]) => /TOKEN|SECRET|KEY|PASSWORD|PASSWD|CREDENTIAL|AUTH|COOKIE/i.test(k) && v && String(v).length >= 4).map(([, v]) => String(v));
+// wrangler prints "✘ [ERROR] <what>" and often the reason on the next line(s) ("Authentication error [code: 10000]"):
+// the [ERROR] line and up to two lines after it, stopping at the log pointer or the bug-report hint.
 export function wranglerError(text) {
   const lines = String(text || '').split('\n').map(l => l.trim()).filter(Boolean);
-  const err = lines.find(l => /\[ERROR\]/.test(l));
-  if (err) return err.replace(/^[^A-Za-z[]*/, '');
-  return lines.filter(l => !/^Logs were written to /.test(l) && !/^🪵/.test(l)).slice(-1)[0] || lines.slice(-1)[0] || '';
+  const stop = l => /^Logs were written to /.test(l) || /^🪵/.test(l) || /^If you think this is a bug/.test(l) || /\[(ERROR|WARNING)\]/.test(l);
+  const i = lines.findIndex(l => /\[ERROR\]/.test(l));
+  if (i >= 0) {
+    const out = [lines[i].replace(/^[^A-Za-z[]*/, '')];
+    for (const l of lines.slice(i + 1, i + 3)) { if (stop(l)) break; out.push(l); }
+    return out.join(' ');
+  }
+  return lines.filter(l => !stop(l)).slice(-1)[0] || lines.slice(-1)[0] || '';
 }
 export function wranglerLogTail(dir, maxLines = 40, maxChars = 4000) {
   try {
