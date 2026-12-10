@@ -146,11 +146,15 @@ try {
   // pipeline.json placeholder_live: on live these wait for the script check below (a Hello World placeholder has none of
   // the toml's bindings yet: the first upload sets them, as on staging); any other live script: refused as before.
   const bindingIssue = m => (ENV === 'live' ? (PLACEHOLDER_LIVE ? deferred : problems) : notes).push(m);
+  // v1.0.13: a listed rate limit is noted only while live has none of that name; one on live with a different namespace,
+  // limit or period is refused like an unlisted one.
+  const rlName = e => (e.startsWith('ratelimit ') ? e.split(' ')[1] : null);
+  const rlBoth = e => expected.some(x => rlName(x) === rlName(e)) && have.some(x => rlName(x) === rlName(e));
   const managedVar = e => MANAGED.vars.some(n => e.startsWith(`plain_text ${n} `)) || (MANAGED.services || []).some(n => e.startsWith(`service ${n} `))
     || (MANAGED.kv || []).some(n => e.startsWith(`kv_namespace ${n} `))
     || (MANAGED.queue_producers || []).some(n => e.startsWith(`queue ${n} `))   // v1.0.11
     || (MANAGED.r2 || []).some(n => e.startsWith(`r2_bucket ${n} `))   // v1.0.12
-    || (MANAGED.ratelimits || []).some(n => e.startsWith(`ratelimit ${n} `));   // v1.0.13
+    || ((MANAGED.ratelimits || []).some(n => e.startsWith(`ratelimit ${n} `)) && !rlBoth(e));   // v1.0.13
   for (const e of expected) if (!have.includes(e)) (managedVar(e) ? notes.push(`release sets ${e}`) : bindingIssue(`missing on ${ENV} or different: ${e}`));
   for (const h of have) if (!expected.includes(h) && !managedVar(h)) bindingIssue(`on ${ENV} but not in toml: ${h}`);
   for (const n of wantSecrets) if (!secrets.includes(n)) problems.push(`secret missing on ${ENV}: ${n}`);

@@ -117,7 +117,7 @@ test('r2_buckets: compared on live; release_managed.r2 notes a listed one missin
   pipeline();
 });
 // ratelimits (v1.0.13): a rate-limit binding is compared like the others; release_managed.ratelimits notes one a release
-// adds; a different limit or namespace is refused on live.
+// adds while live has none of that name; a different limit, period or namespace is refused on live, listed or not.
 const RL = '[[ratelimits]]\nname = "BOX_LIMIT"\nnamespace_id = "1001"\n\n[ratelimits.simple]\nlimit = 30\nperiod = 60\n\n';
 test('ratelimits: compared on live; release_managed.ratelimits notes a listed one missing on live, unlisted still refused', async () => {
   writeToml(BASE + RL + STAGING);
@@ -135,6 +135,11 @@ test('ratelimits: compared on live; release_managed.ratelimits notes a listed on
   assert.ok(r.j.notes.includes('release sets ratelimit BOX_LIMIT 1001 30/60'), r.out);
   r = await run('live', { bindings: { 'jbx-x': has } });
   assert.equal(r.code, 0, r.out); assert.ok(!r.j.notes.some(n => n.startsWith('release sets ratelimit')), r.out);
+  // Listed, but live already has BOX_LIMIT with another limit: refused both ways, never noted.
+  r = await run('live', { bindings: { 'jbx-x': bindings([{ type: 'ratelimit', name: 'BOX_LIMIT', namespace_id: '1001', simple: { limit: 99, period: 60 } }]) } });
+  assert.equal(r.code, 1, r.out);
+  assert.deepEqual(r.j.problems.sort(), ['missing on live or different: ratelimit BOX_LIMIT 1001 30/60', 'on live but not in toml: ratelimit BOX_LIMIT 1001 99/60']);
+  assert.ok(!r.j.notes.some(n => n.startsWith('release sets ratelimit')), r.out);
   pipeline({ release_managed: { ratelimits: ['OTHER'] } });
   r = await run('live', {});
   assert.equal(r.code, 1); assert.deepEqual(r.j.problems, ['missing on live or different: ratelimit BOX_LIMIT 1001 30/60']);
