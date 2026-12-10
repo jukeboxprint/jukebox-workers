@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Follow-ups from review: `envSecrets` also treats a name with `PAT` as a whole word (`GH_PAT`, `PAT_DEPLOY`, never
+  `PATH`) as a secret name; the version poll stops at once on HTTP 401/403 (a token problem does not heal in 25 s) and
+  logs `version_not_found` with tries 1; new tests for both and for `bootstrap_failed` (a failed `wrangler deploy` under
+  `--bootstrap` carries why and the log tail, redacted).
 - `scripts/door/rollout.mjs`: after `versions upload`, wait until the API serves the new version before any
   `versions deploy`. On 10 Dec 2026 Cloudflare answered "The requested Worker version could not be found
   [code: 100146]" 1.6-3.9 s after a good upload, intermittently and on every Worker (jukebox-copilot knowledge deploys

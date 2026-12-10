@@ -334,7 +334,8 @@ export function redact(text, secrets = []) {
 }
 // The secret values in an environment: every variable whose name says token, secret, key, password, credential or auth.
 export const envSecrets = env => Object.entries(env || {})
-  .filter(([k, v]) => /TOKEN|SECRET|KEY|PASSWORD|PASSWD|CREDENTIAL|AUTH|COOKIE/i.test(k) && v && String(v).length >= 8).map(([, v]) => String(v));
+  .filter(([k, v]) => (/TOKEN|SECRET|KEY|PASSWORD|PASSWD|CREDENTIAL|AUTH|COOKIE/i.test(k) || /(^|_)PAT(_|$)/i.test(k)) && v && String(v).length >= 8)
+  .map(([, v]) => String(v));   // PAT as a whole word (GH_PAT, PAT_DEPLOY), never PATH
 // wrangler prints "✘ [ERROR] <what>" and often the reason on the next line(s) ("Authentication error [code: 10000]"):
 // the [ERROR] line and up to two lines after it, stopping at the log pointer or the bug-report hint.
 export function wranglerError(text) {

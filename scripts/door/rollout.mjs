@@ -345,13 +345,13 @@ log({ step: 'uploaded', version: newV, release: REL.version, sha256: REL.sha256 
 // nothing deployed (the uploaded version stays at 0%).
 if (!DRY) {
   const tries = CFG.version_visible_tries ?? 6, gap = CFG.version_visible_s ?? 5;
-  let seen = 0, last = '';
+  let seen = 0, last = '', tries_used = tries;   // 401/403 (token): no retry, it will not heal in 25 s
   for (let i = 1; i <= tries; i++) {
     try { await api(`/accounts/${ACCT}/workers/scripts/${NAME}/versions/${newV}`); seen = i; break; }
-    catch (e) { last = redact(String(e.message || e), SECRETS).slice(0, 200); }
+    catch (e) { last = redact(String(e.message || e), SECRETS).slice(0, 200); if (/: HTTP 40[13] /.test(last)) { seen = 0; tries_used = i; break; } }
     if (i < tries) await sleep(gap * 1000);
   }
-  if (!seen) { log({ step: 'version_not_found', version: newV, tries, why: last }); process.exit(1); }
+  if (!seen) { log({ step: 'version_not_found', version: newV, tries: tries_used, why: last }); process.exit(1); }
   log({ step: 'version_visible', version: newV, tries: seen });
 }
 

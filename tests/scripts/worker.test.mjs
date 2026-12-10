@@ -236,4 +236,7 @@ test('redact: prose, git shas and sha256s survive; a 32-hex id is masked', () =>
   assert.equal(redact(etag, []), etag, 'a 32-hex value outside /accounts/ or /zones/ stays');
   assert.equal(redact('live mode is live; auth true', envSecrets({ AUTH_MODE: 'live', SOME_KEY: 'true' })), 'live mode is live; auth true', 'short env values never eat words');
 });
-
+test('envSecrets: a PAT name is a secret name, PATH is not', () => {
+  const v = 'ghp_' + 'x'.repeat(20);
+  assert.deepEqual(envSecrets({ GH_PAT: v, PAT_DEPLOY: v + 'y', PATH: '/usr/local/bin:/usr/bin', XPATHS: '/a/b/c/d/e' }), [v, v + 'y']);
+});

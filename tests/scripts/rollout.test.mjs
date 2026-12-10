@@ -39,8 +39,9 @@ if (a[0] === 'versions' && a[1] === 'upload') fs.appendFileSync(process.env.WRAN
 // wrangler 4 does: a log file, "✘ [ERROR]" with the reason on a later line, then "Logs were written to".
 const FAKE_ID = '0123456789abcdef'.repeat(2);   // a made-up 32-hex id, built so the public guard sees no id
 const isRb = a.includes('--message') && /^rollback: /.test(a[a.indexOf('--message') + 1] || '');
-const failNow = !st.failed && ((st.fail === 'deploy' && a[1] === 'deploy') || (st.fail === 'rollback' && a[1] === 'deploy' && isRb) || (st.fail === 'upload' && a[1] === 'upload'));
-if (a[0] === 'versions' && failNow) {
+const failNow = !st.failed && ((st.fail === 'deploy' && a[1] === 'deploy') || (st.fail === 'rollback' && a[1] === 'deploy' && isRb) || (st.fail === 'upload' && a[1] === 'upload')
+  || (st.fail === 'bootstrap' && a[0] === 'deploy'));
+if ((a[0] === 'versions' || a[0] === 'deploy') && failNow) {
   st.failed = true; fs.writeFileSync(${JSON.stringify(STATE)}, JSON.stringify(st));
   const lp = require_path(process.env.WRANGLER_LOG_PATH, 'wrangler-2026-12-10_10-00-00_000.log');
   fs.writeFileSync(lp, 'debug: -- START CF API REQUEST: POST https://api.cloudflare.com/client/v4/accounts/' + FAKE_ID + '/workers/scripts/jbx-x/deployments\\n'
@@ -81,6 +82,7 @@ const api = http.createServer((req, res) => {
     // GET the new version (version_visible): st.versionMiss N answers the first N reads 404 with Cloudflare's code 100146.
     if (req.url === '/accounts/acct/workers/scripts/jbx-x/versions/' + NEW) {
       st.versionReads = (st.versionReads || 0) + 1; fs.writeFileSync(STATE, JSON.stringify(st));
+      if (st.versionAuth) { res.statusCode = 403; return res.end(JSON.stringify({ success: false, errors: [{ code: 10000, message: 'Authentication error' }] })); }
       if (st.versionReads <= (st.versionMiss || 0)) { res.statusCode = 404; return res.end(JSON.stringify({ success: false, errors: [{ code: 100146, message: 'The requested Worker version could not be found' }] })); }
       return res.end(JSON.stringify({ success: true, result: { id: NEW } }));
     }
@@ -112,11 +114,11 @@ const api = http.createServer((req, res) => {
     res.statusCode = 404; res.end(JSON.stringify({ success: false, errors: [{ message: 'not found' }] }));
   });
 }).listen(0);
-const run = (traffic, extra, refMode, more, envx) => new Promise(resolve => {
+const run = (traffic, extra, refMode, more, envx, argv) => new Promise(resolve => {
   pipeline(extra);
   fs.writeFileSync(STATE, JSON.stringify(Object.assign({ dep: [{ version_id: OLD, percentage: 100 }], traffic, refMode }, more)));
   const base = `http://127.0.0.1:${api.address().port}`;
-  const p = spawn(process.execPath, [SCRIPT, '--worker', 'x', '--env', 'live'], { env: Object.assign({}, process.env, {
+  const p = spawn(process.execPath, argv || [SCRIPT, '--worker', 'x', '--env', 'live'], { env: Object.assign({}, process.env, {
     JBX_REPO_ROOT: root, CLOUDFLARE_API_TOKEN: 't', CF_API_BASE: base, DOOR_HOST: base, DOOR_WRANGLER: FW, DOOR_TIME_SCALE: '0.001' }, envx || {}) });
   let out = '', err = ''; p.stdout.on('data', d => out += d); p.stderr.on('data', d => err += d);
   p.on('close', code => {
@@ -288,4 +290,17 @@ test('version never visible: version_not_found after 6 reads, exit 1, nothing de
   assert.equal(r.state.versionReads, 6);
   assert.ok(!r.lines.some(l => /^(deploy|roll)/.test(l.step || '')), JSON.stringify(r.lines.map(l => l.step)));
   assert.deepEqual(r.state.dep, [{ version_id: OLD, percentage: 100 }]);
+});
+test('version read refused (403): version_not_found after one read, no retry, nothing deployed', async () => {
+  const r = await run(ENOUGH, {}, undefined, { versionAuth: true });
+  assert.equal(r.code, 1, JSON.stringify(r.last)); assert.equal(r.last.step, 'version_not_found');
+  assert.equal(r.last.tries, 1); assert.match(r.last.why, /HTTP 403/); assert.equal(r.state.versionReads, 1);
+  assert.deepEqual(r.state.dep, [{ version_id: OLD, percentage: 100 }]);
+});
+test('wrangler fails at bootstrap (staging): bootstrap_failed with why and the log tail, redacted', async () => {
+  const r = await run(ENOUGH, {}, undefined, { fail: 'bootstrap' }, { DOOR_TEST_SECRET: SECRET }, [SCRIPT, '--worker', 'x', '--env', 'staging', '--bootstrap']);
+  assert.equal(r.code, 1, JSON.stringify(r.lines)); assert.equal(r.last.step, 'bootstrap_failed');
+  assert.match(r.last.why, /Authentication error/); assert.match(r.last.wrangler_log, /code 10021/);
+  noLeak(r, r.err);
+  assert.ok(!r.lines.some(l => l.step === 'bootstrapped'));
 });
