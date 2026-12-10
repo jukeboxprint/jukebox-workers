@@ -30,9 +30,20 @@ const pipeline = extra => fs.writeFileSync(path.join(root, 'workers/x/pipeline.j
     rollout: Object.assign({}, ROLLOUT, extra) }));
 // The fake wrangler: `versions upload` reports NEW; `versions deploy a@p% b@q%` becomes the deployment.
 fs.writeFileSync(FW, `import fs from 'node:fs';
+import path from 'node:path';
+const require_path = (d, f) => path.join(d, f);
 const a = process.argv.slice(2);
 const st = JSON.parse(fs.readFileSync(${JSON.stringify(STATE)}, 'utf8'));
 if (a[0] === 'versions' && a[1] === 'upload') fs.appendFileSync(process.env.WRANGLER_OUTPUT_FILE_PATH, JSON.stringify({ type: 'version-upload', version_id: ${JSON.stringify(NEW)} }) + '\\n');
+// st.failDeploy: the first versions deploy fails the way wrangler does (log file, [ERROR] line, "Logs were written to").
+if (a[0] === 'versions' && a[1] === 'deploy' && st.failDeploy && !st.failed) {
+  st.failed = true; fs.writeFileSync(${JSON.stringify(STATE)}, JSON.stringify(st));
+  const lp = require_path(process.env.WRANGLER_LOG_PATH, 'wrangler-2026-12-10_10-00-00_000.log');
+  fs.writeFileSync(lp, 'debug: GET /accounts/acct/workers/scripts/jbx-x\\nAuthorization: Bearer ' + process.env.DOOR_TEST_SECRET + '\\n'
+    + 'token=abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOP0123\\nAPI error 10021: version is not deployable (code 10021)\\n');
+  process.stderr.write('✘ [ERROR] A request to the Cloudflare API failed. ' + process.env.DOOR_TEST_SECRET + ' [code: 10021]\\n🪵  Logs were written to "' + lp + '"\\n');
+  process.exit(1);
+}
 if (a[0] === 'versions' && a[1] === 'deploy') st.dep = a.filter(x => /@\\d+%$/.test(x)).map(x => { const [v, p] = x.split('@'); return { version_id: v, percentage: Number(p.slice(0, -1)) }; });
 fs.writeFileSync(${JSON.stringify(STATE)}, JSON.stringify(st));
 `);
@@ -87,12 +98,12 @@ const api = http.createServer((req, res) => {
     res.statusCode = 404; res.end(JSON.stringify({ success: false, errors: [{ message: 'not found' }] }));
   });
 }).listen(0);
-const run = (traffic, extra, refMode, more) => new Promise(resolve => {
+const run = (traffic, extra, refMode, more, envx) => new Promise(resolve => {
   pipeline(extra);
   fs.writeFileSync(STATE, JSON.stringify(Object.assign({ dep: [{ version_id: OLD, percentage: 100 }], traffic, refMode }, more)));
   const base = `http://127.0.0.1:${api.address().port}`;
   const p = spawn(process.execPath, [SCRIPT, '--worker', 'x', '--env', 'live'], { env: Object.assign({}, process.env, {
-    JBX_REPO_ROOT: root, CLOUDFLARE_API_TOKEN: 't', CF_API_BASE: base, DOOR_HOST: base, DOOR_WRANGLER: FW, DOOR_TIME_SCALE: '0.001' }) });
+    JBX_REPO_ROOT: root, CLOUDFLARE_API_TOKEN: 't', CF_API_BASE: base, DOOR_HOST: base, DOOR_WRANGLER: FW, DOOR_TIME_SCALE: '0.001' }, envx || {}) });
   let out = ''; p.stdout.on('data', d => out += d);
   p.on('close', code => {
     const lines = out.trim().split('\n').filter(Boolean).map(l => JSON.parse(l));
@@ -211,3 +222,20 @@ test('dark: a declaration for another release is dark_refused at deploy too (CI 
   assert.equal(r.code, 0); assert.ok(r.watches.every(w => !w.dark));
 });
 test.after(() => { api.close(); fs.rmSync(dir, { recursive: true, force: true }); });
+
+// Unreleased: a failed wrangler call carries wrangler's own error and its log's tail, both redacted (jukebox-inflow
+// Deploy #245 showed only "Logs were written to ..." and the log went with the runner).
+test('wrangler fails at deploy: deploy_failed carries the [ERROR] line and the log tail, secrets redacted', async () => {
+  const SECRET = 'not-a-real-secret-value-1234';
+  const sum = path.join(dir, 'summary.md'); fs.writeFileSync(sum, '');
+  const r = await run(ENOUGH, {}, undefined, { failDeploy: true }, { DOOR_TEST_SECRET: SECRET, GITHUB_STEP_SUMMARY: sum });
+  assert.equal(r.code, 1); assert.equal(r.last.step, 'deploy_failed');
+  assert.match(r.last.why, /\[ERROR\] A request to the Cloudflare API failed\. \[redacted\] \[code: 10021\]/);
+  assert.ok(!/Logs were written/.test(r.last.why));
+  assert.match(r.last.wrangler_log, /version is not deployable \(code 10021\)/);
+  const all = JSON.stringify(r.lines) + fs.readFileSync(sum, 'utf8');
+  assert.ok(!all.includes(SECRET), 'the secret leaked');
+  assert.ok(!all.includes('abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOP0123'), 'a token-shaped value leaked');
+  assert.match(fs.readFileSync(sum, 'utf8'), /versions deploy failed: log tail \(redacted\)[\s\S]*code 10021/);
+  assert.deepEqual(r.state.dep, [{ version_id: OLD, percentage: 100 }]);
+});

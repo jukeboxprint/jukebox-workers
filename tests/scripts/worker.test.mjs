@@ -1,7 +1,7 @@
 // scripts/door/worker.mjs wantBindings: what a version for each env must carry.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { wantBindings } from '../../scripts/door/worker.mjs';
+import { wantBindings, redact, envSecrets, wranglerError } from '../../scripts/door/worker.mjs';
 
 const toml = {
   name: 'jbx-x', vars: { A: '1' }, hyperdrive: [{ binding: 'MYSQL', id: 'h'.repeat(32) }],
@@ -219,4 +219,18 @@ test('ratelimits: live carries them; an env without its own has none; an env wit
   assert.throws(() => wantBindings(bad, 'live'), /\[\[ratelimits\]\] BOX_LIMIT needs .*limit and period/);
   bad.ratelimits = [{ name: 'BOX_LIMIT', namespace_id: '1001', simple: { limit: 30 } }];
   assert.throws(() => wantBindings(bad, 'live'), /limit and period/);
+
+// Unreleased: what rollout.mjs prints from a failed wrangler call.
+test('wranglerError: the [ERROR] line, else the last line that is not "Logs were written to"', () => {
+  assert.equal(wranglerError('x\n✘ [ERROR] A request failed [code: 10021]\n\n🪵  Logs were written to "/a/b.log"\n'), '[ERROR] A request failed [code: 10021]');
+  assert.equal(wranglerError('Uploading...\nsomething broke\nLogs were written to "/a/b.log"'), 'something broke');
+  assert.equal(wranglerError(''), '');
+});
+test('redact: env secret values, key=value / Bearer tokens and token-shaped strings', () => {
+  const env = { CLOUDFLARE_API_TOKEN: 'cf-fake-token-0001', PUSH_SECRET: 'short', HOME: '/root-long-path-value' };
+  const sec = envSecrets(env);
+  assert.deepEqual(sec, ['cf-fake-token-0001']);
+  const out = redact('a cf-fake-token-0001 b\nAuthorization: Bearer xyz123abc\npassword=hunter22\n' + 'Z'.repeat(45) + '\nversion 1a2b', sec);
+  assert.ok(!out.includes('cf-fake-token-0001') && !out.includes('xyz123abc') && !out.includes('hunter22') && !out.includes('Z'.repeat(45)));
+  assert.match(out, /version 1a2b/);
 });

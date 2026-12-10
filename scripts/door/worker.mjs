@@ -312,3 +312,31 @@ export function darkProblems(dark, version, pipe, toml) {
   }
   return bad;
 }
+
+// ---- Unreleased: wrangler's own log on a failed call (rollout.mjs). ----
+// A failed `wrangler versions deploy` printed only "Logs were written to <path>" as its last line, and the log went with
+// the runner (jukebox-inflow Deploy #245). wranglerError picks the line that says what failed; wranglerLogTail reads the
+// end of the newest log in dir; redact takes out every secret value it is given and anything shaped like a token.
+export function redact(text, secrets = []) {
+  let t = String(text || '');
+  for (const v of secrets) if (v && String(v).length >= 8) t = t.split(String(v)).join('[redacted]');
+  return t.replace(/\bbearer\s+[^\s"',}]+/gi, 'Bearer [redacted]').replace(/\bbasic\s+[A-Za-z0-9+/=]{8,}/gi, 'Basic [redacted]')
+    .replace(/\b(authorization|bearer|x-auth-key|x-auth-email|api[_-]?token|api[_-]?key|token|secret|password)(["']?\s*[:=]\s*["']?|\s+)([^\s"',}]+)/gi, '$1$2[redacted]')
+    .replace(/[A-Za-z0-9_-]{40,}/g, '[redacted]');
+}
+// The secret values in an environment: every variable whose name says token, secret, key or password.
+export const envSecrets = env => Object.entries(env || {}).filter(([k, v]) => /TOKEN|SECRET|KEY|PASSWORD|CREDENTIAL/i.test(k) && v && String(v).length >= 8).map(([, v]) => String(v));
+export function wranglerError(text) {
+  const lines = String(text || '').split('\n').map(l => l.trim()).filter(Boolean);
+  const err = lines.find(l => /\[ERROR\]/.test(l));
+  if (err) return err.replace(/^[^A-Za-z[]*/, '');
+  return lines.filter(l => !/^Logs were written to /.test(l) && !/^🪵/.test(l)).slice(-1)[0] || lines.slice(-1)[0] || '';
+}
+export function wranglerLogTail(dir, maxLines = 40, maxChars = 4000) {
+  try {
+    const files = fs.readdirSync(dir).filter(f => f.endsWith('.log')).map(f => path.join(dir, f))
+      .sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs);
+    if (!files.length) return '';
+    return fs.readFileSync(files[0], 'utf8').split('\n').slice(-maxLines).join('\n').slice(-maxChars);
+  } catch (e) { return ''; }
+}

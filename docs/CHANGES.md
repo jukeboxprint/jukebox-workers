@@ -1,5 +1,14 @@
 # Changes
 
+## Unreleased
+
+- `scripts/door/rollout.mjs`: a failed wrangler call now says why. wrangler writes its log to a temp dir
+  (`WRANGLER_LOG_PATH`) instead of `~/.config/.wrangler/logs`; `deploy_failed` and `rollback_try` carry wrangler's
+  `[ERROR]` line as `why` (not "Logs were written to ...") and the log's last 40 lines as `wrangler_log`, and the tail is
+  added to the job's step summary. Both are redacted: every value of an env var named like a token, secret, key,
+  password or credential, `key=value` / `Bearer` tokens and anything token-shaped (40+ chars). New helpers in
+  `worker.mjs`: `redact`, `envSecrets`, `wranglerError`, `wranglerLogTail`. Prompted by jukebox-inflow Deploy #245.
+
 ## v1.0.13 (2026-12-10)
 
 - Rate limiting bindings (`[[ratelimits]]`, for jbx-analytics-jobs' box ingress limit; jukebox-workers#24). Before this, a
