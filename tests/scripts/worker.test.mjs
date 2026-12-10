@@ -239,6 +239,7 @@ test('redact: prose, git shas and sha256s survive; a 32-hex id is masked', () =>
 test('envSecrets: a PAT name is a secret name, PATH is not', () => {
   const v = 'ghp_' + 'x'.repeat(20);
   assert.deepEqual(envSecrets({ GH_PAT: v, PAT_DEPLOY: v + 'y', PATH: '/usr/local/bin:/usr/bin', XPATHS: '/a/b/c/d/e' }), [v, v + 'y']);
+});
 // ratelimits (v1.0.13): carried like R2, never inherited by an env; the binding name is `name`.
 test('ratelimits: live carries them; an env without its own has none; an env with its own gets its own', () => {
   const t = structuredClone(toml); t.ratelimits = [{ name: 'BOX_LIMIT', namespace_id: '1001', simple: { limit: 30, period: 60 } }];
