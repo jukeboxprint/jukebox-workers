@@ -116,6 +116,32 @@ test('r2_buckets: compared on live; release_managed.r2 notes a listed one missin
   assert.equal(r.code, 0, r.out); assert.deepEqual(r.j.problems, []);
   pipeline();
 });
+// ratelimits (v1.0.13): a rate-limit binding is compared like the others; release_managed.ratelimits notes one a release
+// adds; a different limit or namespace is refused on live.
+const RL = '[[ratelimits]]\nname = "BOX_LIMIT"\nnamespace_id = "1001"\n\n[ratelimits.simple]\nlimit = 30\nperiod = 60\n\n';
+test('ratelimits: compared on live; release_managed.ratelimits notes a listed one missing on live, unlisted still refused', async () => {
+  writeToml(BASE + RL + STAGING);
+  pipeline();
+  const has = bindings([{ type: 'ratelimit', name: 'BOX_LIMIT', namespace_id: '1001', simple: { limit: 30, period: 60 } }]);
+  let r = await run('live', { bindings: { 'jbx-x': has } });
+  assert.equal(r.code, 0, r.out); assert.deepEqual(r.j.problems, []);
+  r = await run('live', {});
+  assert.equal(r.code, 1); assert.deepEqual(r.j.problems, ['missing on live or different: ratelimit BOX_LIMIT 1001 30/60']);
+  r = await run('live', { bindings: { 'jbx-x': bindings([{ type: 'ratelimit', name: 'BOX_LIMIT', namespace_id: '1001', simple: { limit: 99, period: 60 } }]) } });
+  assert.equal(r.code, 1); assert.match(r.j.problems.join(), /ratelimit BOX_LIMIT 1001 30\/60/);
+  pipeline({ release_managed: { ratelimits: ['BOX_LIMIT'] } });
+  r = await run('live', {});
+  assert.equal(r.code, 0, r.out); assert.deepEqual(r.j.problems, []);
+  assert.ok(r.j.notes.includes('release sets ratelimit BOX_LIMIT 1001 30/60'), r.out);
+  r = await run('live', { bindings: { 'jbx-x': has } });
+  assert.equal(r.code, 0, r.out); assert.ok(!r.j.notes.some(n => n.startsWith('release sets ratelimit')), r.out);
+  pipeline({ release_managed: { ratelimits: ['OTHER'] } });
+  r = await run('live', {});
+  assert.equal(r.code, 1); assert.deepEqual(r.j.problems, ['missing on live or different: ratelimit BOX_LIMIT 1001 30/60']);
+  r = await run('staging', {});
+  assert.equal(r.code, 0, r.out); assert.deepEqual(r.j.problems, []);
+  pipeline();
+});
 test('a queue the toml names does not exist: refused, named, on staging too', async () => {
   pipeline(); writeToml(BASE + QUEUES + STAGING + SQUEUES);
   const r = await run('staging', { queues: [] });

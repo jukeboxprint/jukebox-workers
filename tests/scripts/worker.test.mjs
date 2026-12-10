@@ -207,3 +207,12 @@ test('r2_buckets: live carries them; an env without its own has none; an env wit
   assert.deepEqual(wantBindings(t, 'staging').filter(b => b.startsWith('r2_bucket ')), ['r2_bucket ASSETS x-assets-staging']);
   assert.ok(!wantBindings(toml, 'live').some(b => b.startsWith('r2_bucket ')));
 });
+// ratelimits (v1.0.13): carried like R2, never inherited by an env; the binding name is `name`.
+test('ratelimits: live carries them; an env without its own has none; an env with its own gets its own', () => {
+  const t = structuredClone(toml); t.ratelimits = [{ name: 'BOX_LIMIT', namespace_id: '1001', simple: { limit: 30, period: 60 } }];
+  assert.ok(wantBindings(t, 'live').includes('ratelimit BOX_LIMIT 1001 30/60'));
+  assert.ok(!wantBindings(t, 'staging').some(b => b.startsWith('ratelimit ')));
+  t.env.staging.ratelimits = [{ name: 'BOX_LIMIT', namespace_id: '1002', simple: { limit: 30, period: 10 } }];
+  assert.deepEqual(wantBindings(t, 'staging').filter(b => b.startsWith('ratelimit ')), ['ratelimit BOX_LIMIT 1002 30/10']);
+  assert.ok(!wantBindings(toml, 'live').some(b => b.startsWith('ratelimit ')));
+});
