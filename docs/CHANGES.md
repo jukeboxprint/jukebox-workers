@@ -32,6 +32,19 @@
   - New helpers in `worker.mjs`: `redact`, `envSecrets`, `wranglerError`, `wranglerLogTail`. Tests: deploy, rollback
     and upload failures with real-shaped wrangler 4 output and leak checks; redact and wranglerError unit tests.
 
+## v1.0.13 (2026-12-10)
+
+- Rate limiting bindings (`[[ratelimits]]`, for jbx-analytics-jobs' box ingress limit; jukebox-workers#24). Before this, a
+  toml with `[[ratelimits]]` failed `upload_live` / `upload_staging`: the upload form carried a binding wantBindings never
+  expected. `scripts/door/worker.mjs` wantBindings now carries `ratelimit <name> <namespace_id> <limit>/<period>`
+  (new export `rlBinding`), never inherited by an env (wrangler: not inheritable), like R2. `drift.mjs` and `proof.mjs`
+  compare it like the others. New optional pipeline.json key `release_managed.ratelimits`: rate-limit binding names a
+  release adds to a live Worker, noted ("release sets ratelimit ...") instead of refused, as `r2` in v1.0.12. A
+  different limit, period or namespace on live is refused as before. A Worker whose toml names no rate limit reads and
+  answers as v1.0.12. The namespace id is the integer chosen in the toml; the pipeline creates nothing.
+  - Tests: worker (live / env without / env with its own), drift (compared, listed noted, unlisted and a changed limit
+    refused, staging), proof (the pinned wrangler's dry-run form, live and staging; staging without its own has none).
+
 ## v1.0.12 (2026-11-24)
 
 - R2 bucket bindings (`[[r2_buckets]]`, for jbx-layout's asset store). `scripts/door/worker.mjs` wantBindings carries

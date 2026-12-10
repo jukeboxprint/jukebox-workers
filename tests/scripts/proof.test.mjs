@@ -87,3 +87,19 @@ test('rollout.dark: this release with switches passes; another release, or no sw
   } finally { fs.writeFileSync(path.join(WD, 'pipeline.json'), P0); }
 });
 test.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+// Rate limiting (v1.0.13): [[ratelimits]] in the upload form as `ratelimit <name> <namespace_id> <limit>/<period>`, equal
+// to the toml; never inherited by an env (staging without its own has none; with its own, its own).
+const RL = '[[ratelimits]]\nname = "BOX_LIMIT"\nnamespace_id = "1001"\n\n[ratelimits.simple]\nlimit = 30\nperiod = 60\n\n';
+const SRL = '[[env.staging.ratelimits]]\nname = "BOX_LIMIT"\nnamespace_id = "1002"\n\n[env.staging.ratelimits.simple]\nlimit = 30\nperiod = 60\n\n';
+test('ratelimits: in the upload form as the toml, live and staging', () => {
+  setup(BASE + RL + STAGING + SRL, NO_QUEUE);
+  const r = proof();
+  assert.equal(r.code, 0, JSON.stringify(r.j) + r.err);
+  for (const k of ['upload_live', 'upload_staging']) assert.equal(r.j.checks[k], 'ok', k);
+});
+test('ratelimits: not inherited, so staging without its own uploads none and still proves', () => {
+  setup(BASE + RL + STAGING, NO_QUEUE);
+  const r = proof();
+  assert.equal(r.code, 0, JSON.stringify(r.j) + r.err);
+  for (const k of ['upload_live', 'upload_staging']) assert.equal(r.j.checks[k], 'ok', k);
+});
