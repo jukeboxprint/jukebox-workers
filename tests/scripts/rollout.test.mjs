@@ -30,9 +30,29 @@ const pipeline = extra => fs.writeFileSync(path.join(root, 'workers/x/pipeline.j
     rollout: Object.assign({}, ROLLOUT, extra) }));
 // The fake wrangler: `versions upload` reports NEW; `versions deploy a@p% b@q%` becomes the deployment.
 fs.writeFileSync(FW, `import fs from 'node:fs';
+import path from 'node:path';
+const require_path = (d, f) => path.join(d, f);
 const a = process.argv.slice(2);
 const st = JSON.parse(fs.readFileSync(${JSON.stringify(STATE)}, 'utf8'));
 if (a[0] === 'versions' && a[1] === 'upload') fs.appendFileSync(process.env.WRANGLER_OUTPUT_FILE_PATH, JSON.stringify({ type: 'version-upload', version_id: ${JSON.stringify(NEW)} }) + '\\n');
+// st.fail: 'deploy' (the first versions deploy), 'rollback' (the first rollback deploy) or 'upload' fails the way
+// wrangler 4 does: a log file, "✘ [ERROR]" with the reason on a later line, then "Logs were written to".
+const FAKE_ID = '0123456789abcdef'.repeat(2);   // a made-up 32-hex id, built so the public guard sees no id
+const isRb = a.includes('--message') && /^rollback: /.test(a[a.indexOf('--message') + 1] || '');
+const failNow = !st.failed && ((st.fail === 'deploy' && a[1] === 'deploy') || (st.fail === 'rollback' && a[1] === 'deploy' && isRb) || (st.fail === 'upload' && a[1] === 'upload')
+  || (st.fail === 'bootstrap' && a[0] === 'deploy'));
+if ((a[0] === 'versions' || a[0] === 'deploy') && failNow) {
+  st.failed = true; fs.writeFileSync(${JSON.stringify(STATE)}, JSON.stringify(st));
+  const lp = require_path(process.env.WRANGLER_LOG_PATH, 'wrangler-2026-12-10_10-00-00_000.log');
+  fs.writeFileSync(lp, 'debug: -- START CF API REQUEST: POST https://api.cloudflare.com/client/v4/accounts/' + FAKE_ID + '/workers/scripts/jbx-x/deployments\\n'
+    + 'debug: HEADERS: {"Authorization": "Bearer ' + process.env.DOOR_TEST_SECRET + '"}\\n'
+    + 'debug: client_secret=' + process.env.DOOR_TEST_SECRET + ' access_token=abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOP0123\\n'
+    + 'debug: tag 0123456789abcdef0123456789abcdef01234567\\nAPI error 10021: version is not deployable (code 10021)\\n');
+  process.stderr.write('\\n✘ [ERROR] A request to the Cloudflare API (/accounts/' + FAKE_ID + '/workers/scripts/jbx-x/deployments) failed.\\n\\n'
+    + '  Authentication error [code: 10000] ' + process.env.DOOR_TEST_SECRET + '\\n\\nIf you think this is a bug, please open an issue at: https://github.com/cloudflare/workers-sdk/issues/new/choose\\n\\n'
+    + '🪵  Logs were written to "' + lp + '"\\n');
+  process.exit(1);
+}
 if (a[0] === 'versions' && a[1] === 'deploy') st.dep = a.filter(x => /@\\d+%$/.test(x)).map(x => { const [v, p] = x.split('@'); return { version_id: v, percentage: Number(p.slice(0, -1)) }; });
 fs.writeFileSync(${JSON.stringify(STATE)}, JSON.stringify(st));
 `);
@@ -58,6 +78,13 @@ const api = http.createServer((req, res) => {
       const v = (st.kv || {})[decodeURIComponent(kv[1])];
       if (v === undefined) { res.statusCode = 404; return res.end(JSON.stringify({ success: false, errors: [{ code: 10009, message: 'get: key not found' }] })); }
       res.setHeader('content-type', 'application/octet-stream'); return res.end(v);
+    }
+    // GET the new version (version_visible): st.versionMiss N answers the first N reads 404 with Cloudflare's code 100146.
+    if (req.url === '/accounts/acct/workers/scripts/jbx-x/versions/' + NEW) {
+      st.versionReads = (st.versionReads || 0) + 1; fs.writeFileSync(STATE, JSON.stringify(st));
+      if (st.versionAuth) { res.statusCode = 403; return res.end(JSON.stringify({ success: false, errors: [{ code: 10000, message: 'Authentication error' }] })); }
+      if (st.versionReads <= (st.versionMiss || 0)) { res.statusCode = 404; return res.end(JSON.stringify({ success: false, errors: [{ code: 100146, message: 'The requested Worker version could not be found' }] })); }
+      return res.end(JSON.stringify({ success: true, result: { id: NEW } }));
     }
     if (req.url === '/accounts/acct/workers/scripts/jbx-x/deployments') return res.end(JSON.stringify({ success: true, result: { deployments: [{ versions: st.dep }] } }));
     if (req.url === '/graphql') {
@@ -87,16 +114,16 @@ const api = http.createServer((req, res) => {
     res.statusCode = 404; res.end(JSON.stringify({ success: false, errors: [{ message: 'not found' }] }));
   });
 }).listen(0);
-const run = (traffic, extra, refMode, more) => new Promise(resolve => {
+const run = (traffic, extra, refMode, more, envx, argv) => new Promise(resolve => {
   pipeline(extra);
   fs.writeFileSync(STATE, JSON.stringify(Object.assign({ dep: [{ version_id: OLD, percentage: 100 }], traffic, refMode }, more)));
   const base = `http://127.0.0.1:${api.address().port}`;
-  const p = spawn(process.execPath, [SCRIPT, '--worker', 'x', '--env', 'live'], { env: Object.assign({}, process.env, {
-    JBX_REPO_ROOT: root, CLOUDFLARE_API_TOKEN: 't', CF_API_BASE: base, DOOR_HOST: base, DOOR_WRANGLER: FW, DOOR_TIME_SCALE: '0.001' }) });
-  let out = ''; p.stdout.on('data', d => out += d);
+  const p = spawn(process.execPath, argv || [SCRIPT, '--worker', 'x', '--env', 'live'], { env: Object.assign({}, process.env, {
+    JBX_REPO_ROOT: root, CLOUDFLARE_API_TOKEN: 't', CF_API_BASE: base, DOOR_HOST: base, DOOR_WRANGLER: FW, DOOR_TIME_SCALE: '0.001' }, envx || {}) });
+  let out = '', err = ''; p.stdout.on('data', d => out += d); p.stderr.on('data', d => err += d);
   p.on('close', code => {
     const lines = out.trim().split('\n').filter(Boolean).map(l => JSON.parse(l));
-    resolve({ code, lines, last: lines[lines.length - 1] || {}, watches: lines.filter(l => l.step === 'watch'), state: JSON.parse(fs.readFileSync(STATE, 'utf8')) });
+    resolve({ code, err, lines, last: lines[lines.length - 1] || {}, watches: lines.filter(l => l.step === 'watch'), state: JSON.parse(fs.readFileSync(STATE, 'utf8')) });
   });
 });
 
@@ -211,3 +238,69 @@ test('dark: a declaration for another release is dark_refused at deploy too (CI 
   assert.equal(r.code, 0); assert.ok(r.watches.every(w => !w.dark));
 });
 test.after(() => { api.close(); fs.rmSync(dir, { recursive: true, force: true }); });
+
+// Unreleased: a failed wrangler call carries wrangler's own error and its log's tail, both redacted (jukebox-inflow
+// Deploy #245 showed only "Logs were written to ..." and the log went with the runner).
+const SECRET = 'not-a-real-secret-value-1234';
+const LEAKS = [SECRET, Buffer.from(SECRET).toString('base64'), 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOP0123', '0123456789abcdef'.repeat(2) + '/'];
+const noLeak = (r, out) => { for (const x of LEAKS) assert.ok(!(JSON.stringify(r.lines) + out).includes(x), 'leaked: ' + x); };
+const failRun = (fail, traffic = ENOUGH) => run(traffic, {}, undefined, { fail }, { DOOR_TEST_SECRET: SECRET });
+test('wrangler fails at deploy: deploy_failed carries the [ERROR] line + reason and the log tail, redacted; no rollback', async () => {
+  const r = await failRun('deploy');
+  assert.equal(r.code, 1); assert.equal(r.last.step, 'deploy_failed');
+  assert.match(r.last.why, /\[ERROR\] A request to the Cloudflare API \(\/accounts\/\[id\]\/workers\/scripts\/jbx-x\/deployments\) failed\. Authentication error \[code: 10000\] \[redacted\]/);
+  assert.ok(!/Logs were written|If you think/.test(r.last.why));
+  assert.match(r.last.wrangler_log, /version is not deployable \(code 10021\)/);
+  assert.match(r.last.wrangler_log, /tag 0123456789abcdef0123456789abcdef01234567/, 'a git sha stays');
+  noLeak(r, r.err);
+  assert.ok(!r.lines.some(l => /^roll/.test(l.step || '')), JSON.stringify(r.lines.map(l => l.step)));
+  assert.deepEqual(r.state.dep, [{ version_id: OLD, percentage: 100 }]);
+});
+test('wrangler fails at a rollback: rollback_try carries why and the log tail, redacted; the retry rolls back', async () => {
+  const r = await failRun('rollback', { [OLD]: { requests: 9000, ref: { 302: 90 } }, [NEW]: { requests: 1000, ref: { 302: 150, 403: 100 } } });
+  assert.equal(r.code, 1); assert.equal(r.last.step, 'rolled_back');
+  const t = r.lines.filter(l => l.step === 'rollback_try');
+  assert.equal(t.length, 1); assert.match(t[0].error, /Authentication error \[code: 10000\]/);
+  assert.match(t[0].wrangler_log, /code 10021/);
+  noLeak(r, r.err);
+  assert.deepEqual(r.state.dep, [{ version_id: OLD, percentage: 100 }]);
+});
+test('wrangler fails at upload: upload_failed with why and the log tail, redacted; nothing deployed', async () => {
+  const r = await failRun('upload');
+  assert.equal(r.code, 1); assert.equal(r.last.step, 'upload_failed');
+  assert.match(r.last.why, /Authentication error/); assert.match(r.last.wrangler_log, /code 10021/);
+  noLeak(r, r.err);
+  assert.deepEqual(r.state.dep, [{ version_id: OLD, percentage: 100 }]);
+});
+
+// Unreleased: the new version must be readable before any versions deploy (Cloudflare 100146, 10 Dec 2026).
+test('version not yet visible: two 404s (100146), then seen on the third read; the deploy goes on', async () => {
+  const r = await run(ENOUGH, {}, undefined, { versionMiss: 2 });
+  assert.equal(r.code, 0, JSON.stringify(r.last)); assert.equal(r.last.step, 'done');
+  const v = r.lines.find(l => l.step === 'version_visible');
+  assert.equal(v.version, NEW); assert.equal(v.tries, 3);
+  const steps = r.lines.map(l => l.step);
+  assert.ok(steps.indexOf('uploaded') < steps.indexOf('version_visible') && steps.indexOf('version_visible') < steps.findIndex(x => /^deploy/.test(x || '')), steps.join(','));
+  assert.equal(r.state.versionReads, 3);
+});
+test('version never visible: version_not_found after 6 reads, exit 1, nothing deployed', async () => {
+  const r = await run(ENOUGH, {}, undefined, { versionMiss: 99 });
+  assert.equal(r.code, 1, JSON.stringify(r.last)); assert.equal(r.last.step, 'version_not_found');
+  assert.equal(r.last.version, NEW); assert.equal(r.last.tries, 6); assert.match(r.last.why, /HTTP 404.*100146/);
+  assert.equal(r.state.versionReads, 6);
+  assert.ok(!r.lines.some(l => /^(deploy|roll)/.test(l.step || '')), JSON.stringify(r.lines.map(l => l.step)));
+  assert.deepEqual(r.state.dep, [{ version_id: OLD, percentage: 100 }]);
+});
+test('version read refused (403): version_not_found after one read, no retry, nothing deployed', async () => {
+  const r = await run(ENOUGH, {}, undefined, { versionAuth: true });
+  assert.equal(r.code, 1, JSON.stringify(r.last)); assert.equal(r.last.step, 'version_not_found');
+  assert.equal(r.last.tries, 1); assert.match(r.last.why, /HTTP 403/); assert.equal(r.state.versionReads, 1);
+  assert.deepEqual(r.state.dep, [{ version_id: OLD, percentage: 100 }]);
+});
+test('wrangler fails at bootstrap (staging): bootstrap_failed with why and the log tail, redacted', async () => {
+  const r = await run(ENOUGH, {}, undefined, { fail: 'bootstrap' }, { DOOR_TEST_SECRET: SECRET }, [SCRIPT, '--worker', 'x', '--env', 'staging', '--bootstrap']);
+  assert.equal(r.code, 1, JSON.stringify(r.lines)); assert.equal(r.last.step, 'bootstrap_failed');
+  assert.match(r.last.why, /Authentication error/); assert.match(r.last.wrangler_log, /code 10021/);
+  noLeak(r, r.err);
+  assert.ok(!r.lines.some(l => l.step === 'bootstrapped'));
+});
